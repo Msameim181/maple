@@ -104,12 +104,12 @@ export interface OrgSweepReport {
 export interface RetentionServiceApi {
 	readonly get: (
 		orgId: OrgId,
-		roles: ReadonlyArray<RoleName>,
+		permissions: Policy.Grants,
 	) => Effect.Effect<OrgRetentionResponse, OrgClickHouseSettingsForbiddenError | OrgClickHouseSettingsPersistenceError>
 	readonly set: (
 		orgId: OrgId,
 		userId: UserId,
-		roles: ReadonlyArray<RoleName>,
+		permissions: Policy.Grants,
 		request: OrgRetentionUpsertRequest,
 	) => Effect.Effect<
 		OrgRetentionResponse,
@@ -119,7 +119,7 @@ export interface RetentionServiceApi {
 	>
 	readonly storage: (
 		orgId: OrgId,
-		roles: ReadonlyArray<RoleName>,
+		permissions: Policy.Grants,
 	) => Effect.Effect<OrgStorageResponse, OrgClickHouseSettingsForbiddenError | OrgClickHouseSettingsPersistenceError>
 	/**
 	 * Drops daily partitions: past each org's max age, then oldest-first while an org is over its size
@@ -142,9 +142,9 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 			const instanceMaxBytes = Option.getOrNull(env.MAPLE_RETENTION_MAX_BYTES)
 			const minFreePercent = Option.getOrNull(env.MAPLE_CLICKHOUSE_MIN_FREE_PERCENT)
 
-			const requireAdmin = (roles: ReadonlyArray<RoleName>) =>
+			const requireAdmin = (permissions: Policy.Grants) =>
 				Policy.check(
-					roles,
+					permissions,
 					"warehouse:manage",
 					(denial) => new OrgClickHouseSettingsForbiddenError({ message: denial.message }),
 				)
@@ -178,18 +178,18 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 					lastSweepDropped: Option.isSome(row) ? row.value.lastSweepDropped : null,
 				})
 
-			const get = Effect.fn("RetentionService.get")(function* (orgId: OrgId, roles: ReadonlyArray<RoleName>) {
-				yield* requireAdmin(roles)
+			const get = Effect.fn("RetentionService.get")(function* (orgId: OrgId, permissions: Policy.Grants) {
+				yield* requireAdmin(permissions)
 				return toResponse(yield* selectRow(orgId))
 			})
 
 			const set = Effect.fn("RetentionService.set")(function* (
 				orgId: OrgId,
 				userId: UserId,
-				roles: ReadonlyArray<RoleName>,
+				permissions: Policy.Grants,
 				request: OrgRetentionUpsertRequest,
 			) {
-				yield* requireAdmin(roles)
+				yield* requireAdmin(permissions)
 				// The instance ceiling clamps rather than rejects, so a stale UI value still saves.
 				const maxAgeDays =
 					request.maxAgeDays !== null && instanceMax !== null
@@ -246,9 +246,9 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 
 			const storage = Effect.fn("RetentionService.storage")(function* (
 				orgId: OrgId,
-				roles: ReadonlyArray<RoleName>,
+				permissions: Policy.Grants,
 			) {
-				yield* requireAdmin(roles)
+				yield* requireAdmin(permissions)
 				return yield* storageOf(orgId).pipe(
 					Effect.catchTag("@maple/http/errors/OrgClickHouseSettingsValidationError", (e) =>
 						Effect.fail(new OrgClickHouseSettingsPersistenceError({ message: e.message })),

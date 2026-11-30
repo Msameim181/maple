@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId, UserId } from "@maple/domain"
 import { BillingCustomer } from "@maple/domain/http"
 import { Option, Record as Rec, Result, Schema, Array as Arr, String as Str } from "effect"
@@ -9,7 +10,6 @@ import { describe, expect, test, vi } from "vitest"
 vi.hoisted(() => Object.assign(globalThis, { window: new EventTarget() }))
 import { Message } from "./message"
 import { ClerkPhase, type Model, Session } from "./model"
-import * as PageHold from "./page/page-hold"
 import { CustomerData, initCustomer } from "./page/onboarding/plan-gate"
 import * as Preload from "./page/preload"
 import { enterRoute, pageIdentity } from "./page/registry"
@@ -42,7 +42,6 @@ const base = (route: AppRoute): Model => ({
 	page: null,
 	pageInstances: 0,
 	parkedPages: [],
-	pageHold: PageHold.Model.None(),
 	onboarding: null,
 	clerkSnapshot: null,
 	customer: initCustomer(),
@@ -89,7 +88,10 @@ describe("root navigation", () => {
 		const route = AppRoute.Metric({ metricName: "cpu", search: {} })
 		const context = { orgId, pinnedNamespace: null, timeZone: "UTC" }
 		const entered = Option.getOrThrow(Option.fromNullishOr(enterRoute(null, route, context, 1).slot))
-		const adding = { ...AddToDashboard.init(), addingTo: "dash_1" }
+		const adding = {
+			...AddToDashboard.init(),
+			busy: AddToDashboard.Busy.Adding({ dashboardId: "dash_1" }),
+		}
 		const slot =
 			entered._tag === "MetricDetail"
 				? { ...entered, model: { ...entered.model, addToDashboard: adding } }
@@ -165,6 +167,7 @@ describe("telemetry identity", () => {
 			maybeOrganization: Option.none(),
 			memberships: [],
 			maybeRole: Option.some("org:admin"),
+			maybeGrants: Option.some(Policy.grantsOf(["org:admin"])),
 			maybePendingTask: Option.none(),
 		}
 		const loaded = update(
@@ -195,6 +198,7 @@ describe("telemetry identity", () => {
 			maybeOrganization: Option.none(),
 			memberships: [],
 			maybeRole: Option.none(),
+			maybeGrants: Option.none(),
 			maybePendingTask: Option.none(),
 		}
 		const customer = Schema.decodeSync(BillingCustomer)({
@@ -214,14 +218,17 @@ describe("telemetry identity", () => {
 			customer: { orgId: "org_acme", data: CustomerData.Loading() },
 		}
 		const loaded = update(reading, Message.CompletedLoadClerk({ snapshot }))
-		const settled = update(loaded.model, Message.SucceededLoadCustomer({ orgId: "org_acme", customer }))
+		const settled = update(
+			loaded.model,
+			Message.SucceededLoadCustomer({ orgId: "org_acme", customer, readAtMs: 0 }),
+		)
 		expect(commandsOf(settled)).toContainEqual({
 			name: "IdentifySession",
 			args: { identity: { id: "user_ada", groupId: "org_acme", traits: { plan: "startup" } } },
 		})
 		const resettled = update(
 			settled.model,
-			Message.SucceededLoadCustomer({ orgId: "org_acme", customer }),
+			Message.SucceededLoadCustomer({ orgId: "org_acme", customer, readAtMs: 0 }),
 		)
 		expect(Arr.map(commandsOf(resettled), ({ name }) => name)).not.toContain("IdentifySession")
 	})
@@ -243,13 +250,14 @@ describe("re-render on change only", () => {
 				aiAutoTriage: false,
 				cloudSecurity: false,
 				dataSources: false,
-				productAnalytics: false,
+				llmEvals: false,
 				profiling: false,
 				securityAudit: false,
 			},
 		}),
 		memberships: [],
 		maybeRole: Option.none(),
+		maybeGrants: Option.none(),
 		maybePendingTask: Option.none(),
 	})
 	const loadedHome = () =>
@@ -392,47 +400,3 @@ describe("OIDC sign-in at the root", () => {
 	})
 })
 
-describe("navigation hold", () => {
-	test("navigating to a loading page keeps the page left on screen until its timer, then shows it", () => {
-		const toServices = (model: Model, message: ServicesMessage): Model => {
-			const slot = model.page
-			return slot === null
-				? model
-				: update(
-						model,
-						Message.GotPageMessage({
-							message: {
-								_tag: "ServicesList",
-								key: slot.key,
-								orgId: slot.orgId,
-								instance: slot.instance,
-								message,
-							},
-						}),
-					).model
-		}
-		const entered = settle(base(AppRoute.Services({ search: {} }))).model
-		const window = { startTime: "2026-10-01 00:00:00", endTime: "2026-10-01 12:00:00" }
-		const windowed = toServices(
-			entered,
-			ServicesMessage.CompletedResolveWindow({ window, nowMs: NOW, mode: "Load" }),
-		)
-		const overviewKey =
-			windowed.page?._tag === "ServicesList" ? (windowed.page.model.overview.key ?? "") : ""
-		// The services list with rows on screen: the page a navigation leaves.
-		const onServices = toServices(
-			windowed,
-			ServicesMessage.CompletedFetchOverview({ key: overviewKey, result: Result.succeed([]) }),
-		)
-		expect(onServices.pageHold).toEqual(PageHold.Model.None())
-		const toLogs = update(onServices, Message.ChangedUrl({ url: urlOf("/logs") }))
-		const instance = toLogs.model.page?.instance ?? -1
-		expect(toLogs.model.page?._tag).toBe("LogsList")
-		expect(toLogs.model.pageHold).toEqual({ _tag: "Holding", leaving: onServices.page, instance })
-		expect(Arr.filter(commandsOf(toLogs), ({ name }) => name === "WaitPageHold")).toEqual([
-			{ name: "WaitPageHold", args: { instance } },
-		])
-		const shown = update(toLogs.model, Message.ElapsedPageHold({ instance }))
-		expect(shown.model.pageHold).toEqual(PageHold.Model.Waited({ instance }))
-	})
-})

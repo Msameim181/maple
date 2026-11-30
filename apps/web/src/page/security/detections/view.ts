@@ -5,6 +5,7 @@ import { Array as Arr, Option } from "effect"
 import { AsyncData, Submodel } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { linkButton } from "@maple/views/ui/button"
+import { listEmpty } from "../../kit/list-empty"
 import { confirmDialog } from "@maple/views/ui/confirm-dialog"
 import {
 	empty,
@@ -19,13 +20,13 @@ import { icon } from "@maple/views/ui/icon"
 import { iconButton } from "@maple/views/ui/icon-button"
 import { item, itemActions, itemContent, itemDescription, itemTitle } from "@maple/views/ui/item"
 import { panel } from "@maple/views/ui/panel"
-import { emptyActions } from "@maple/views/ui/signal-empty-state"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import { switchControl } from "@maple/views/ui/switch"
 import { table, tableBody, tableCell, tableHead, tableHeader, tableRow } from "@maple/views/ui/table"
 import { textLink } from "@maple/views/ui/text-link"
 import { truncatedText } from "@maple/views/ui/truncated-text"
 import { typography, typographyClass } from "@maple/views/ui/typography"
+import { denialReason } from "../../kit/session-grants"
 import type { PageViewInputs } from "../../contract"
 import { severityBadge } from "../../alerts/shared/badges"
 import {
@@ -208,41 +209,38 @@ const templateCard = (h: H, template: DetectionTemplate): Html =>
 
 /** Nothing set up yet: the common detections to start from, so the page is never a blank slate. */
 const onRamp = (h: H): Html =>
-	empty(
-		h,
-		[
-			emptyHeader(h, [
-				emptyMedia(h, { variant: "icon" }, [icon(h, "RadarIcon")]),
-				emptyTitle(h, ["No detections yet"]),
-				emptyDescription(h, [
-					"Start from a common one. It opens in the editor filled in, and nothing is created until you save.",
-				]),
-			]),
+	listEmpty(h, {
+		icon: "RadarIcon",
+		title: "No detections yet",
+		description: [
+			"Start from a common one. It opens in the editor filled in, and nothing is created until you save.",
+		],
+		content: [
 			vstack(
 				h,
 				{ as: "ul", gap: "2", className: "w-full max-w-2xl" },
 				Arr.map(DETECTION_TEMPLATES, (template) => templateCard(h, template)),
 			),
-			emptyActions(h, [
-				linkButton(h, { variant: "ghost", size: "sm", href: detectionFormHref() }, [
-					icon(h, "PlusIcon"),
-					"Start from scratch",
-				]),
+		],
+		actions: [
+			linkButton(h, { variant: "ghost", size: "sm", href: detectionFormHref() }, [
+				icon(h, "PlusIcon"),
+				"Start from scratch",
 			]),
 		],
-		"py-12",
-	)
+	})
 
-/** Not an org admin: the page says who can read it. */
+/** A role without `audit_log:read`: the page says which permission reads it. */
 const adminsOnly = (h: H): Html =>
 	empty(
 		h,
 		[
 			emptyHeader(h, [
 				emptyMedia(h, { variant: "icon" }, [icon(h, "LockIcon")]),
-				emptyTitle(h, ["Only org admins can see and change detections"]),
+				emptyTitle(h, ["Your role can't see or change detections"]),
 				emptyDescription(h, [
-					"A detection counts audit events, which record who did what. You still see its incidents in Alerts.",
+					denialReason("audit_log:read"),
+					" A detection counts audit events, which record who did what. You still see its incidents in Alerts.",
 				]),
 			]),
 		],
@@ -252,7 +250,7 @@ const adminsOnly = (h: H): Html =>
 /** What a member sees of a detection, said once: its rule row syncs to every member's browser. */
 const footnote = (h: H): Html =>
 	typography(h, { size: "xs", tone: "muted", as: "p" }, [
-		"Every member of the org can see a detection's name and that it fired. Only org admins see the events it counted.",
+		"Every member of the org can see a detection's name and that it fired. Only roles that read the audit log see the events it counted.",
 	])
 
 const listBody = (h: H, model: Model): ReadonlyArray<Html> =>

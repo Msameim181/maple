@@ -1,3 +1,6 @@
+import type { AiCardGate } from "@maple/domain/billing"
+import { aiCardAction } from "../../kit/billing/ai-card-gate"
+import { listEmpty } from "../../kit/list-empty"
 import type { SecurityAuditRun, SecurityAuditRunDetail, SecurityAuditTarget } from "@maple/domain/http"
 import { AsyncData } from "foldkit"
 import { countLabel } from "@maple/ui/lib/format"
@@ -42,7 +45,7 @@ import { BUCKET_LABEL, type BucketCounts, SCORED_BUCKETS } from "../kit/findings
 import { bucketDot } from "../kit/findings-view"
 import { meter } from "@maple/views/ui/meter"
 import { Message, type Model } from "./model"
-import { gatedControl } from "../../kit/session-grants"
+import { denialReason, gatedControl } from "../../kit/session-grants"
 import { listToolbar, toolbarCount } from "../../kit/list-toolbar"
 import { typography, typographyClass } from "@maple/views/ui/typography"
 import { hstack, vstack, vstackClass } from "@maple/views/ui/stack"
@@ -89,7 +92,7 @@ const findingsCell = (
 	counts: Readonly<{ buckets: BucketCounts; unverified: number }> | null,
 	run: SecurityAuditRun,
 ): Html => {
-	if (counts === null) return muted(h, "", "Findings are visible to org admins and engineers only")
+	if (counts === null) return muted(h, "", denialReason("security:manage"))
 	const { buckets, unverified } = counts
 	const shown = Arr.filter(SCORED_BUCKETS, (bucket) => buckets[bucket] > 0)
 	if (shown.length === 0) return muted(h, isLive(run) ? "" : "None")
@@ -124,7 +127,7 @@ const findingsCell = (
 					align: "center",
 					inline: true,
 					as: "span",
-					className: typographyClass({ mono: true, size: "xs", numeric: true }),
+					className: typographyClass({ size: "xs", numeric: true }),
 					attributes: [h.Key(bucket)],
 				},
 				[bucketDot(h, bucket), String(buckets[bucket])],
@@ -144,11 +147,9 @@ const coverageCell = (h: H, run: SecurityAuditRun, detail: SecurityAuditRunDetai
 			className: "w-10",
 			label: `${closed} of ${total} units closed`,
 		}),
-		typography(
-			h,
-			{ size: "xs", tone: "muted", mono: true, numeric: true, className: "whitespace-nowrap" },
-			[`${closed} / ${total}`],
-		),
+		typography(h, { size: "xs", tone: "muted", numeric: true, className: "whitespace-nowrap" }, [
+			`${closed} / ${total}`,
+		]),
 	])
 }
 
@@ -214,7 +215,7 @@ const runRow = (
 			tableCell(
 				h,
 				[formatUsd(runTotalUsd(run))],
-				cn(typographyClass({ mono: true, numeric: true, className: "text-right" }), WIDE_COLUMN),
+				cn(typographyClass({ numeric: true, className: "text-right" }), WIDE_COLUMN),
 			),
 			tableCell(
 				h,
@@ -268,38 +269,39 @@ const toolbar = (
 	})
 
 /** "Start run" for the target the list is narrowed to. */
-export const startRunAction = (h: H, model: Model): Html | undefined => {
+export const startRunAction = (h: H, model: Model, aiCardGate: AiCardGate | undefined): Html | undefined => {
 	const targetId = model.runsSearch.target
 	const found = Arr.findFirst(targetsOf(model), (candidate) => candidate.id === targetId)
 	if (Option.isNone(found)) return undefined
 	const target = found.value
 	const isRunning = Arr.some(runsForTarget(model, target.id), isLive)
+	// The permission denial wins: the card link only takes a start button the viewer could use.
 	return gatedControl(h, model, "security_audit:run", (isLocked) =>
-		button(
-			h,
-			{
-				size: "sm",
-				isLoading: model.startingTargetId === target.id,
-				isDisabled: isLocked || isRunning || model.startingTargetId !== null,
-				attributes: [
-					h.OnClick(Message.ClickedStartRun({ targetId: target.id })),
-					...(isRunning ? [h.Title("One audit runs per target at a time")] : []),
-				],
-			},
-			[icon(h, "MediaPlayIcon"), "Start run"],
-		),
+		aiCardGate !== undefined && !isLocked
+			? aiCardAction(h, aiCardGate)
+			: button(
+					h,
+					{
+						size: "sm",
+						isLoading: model.startingTargetId === target.id,
+						isDisabled: isLocked || isRunning || model.startingTargetId !== null,
+						attributes: [
+							h.OnClick(Message.ClickedStartRun({ targetId: target.id })),
+							...(isRunning ? [h.Title("One audit runs per target at a time")] : []),
+						],
+					},
+					[icon(h, "MediaPlayIcon"), "Start run"],
+				),
 	)
 }
 
 /** No target yet: the way to add one, or to the overview for a member who cannot. */
 const noTargets = (h: H, model: Model): Html =>
-	empty(
-		h,
-		[
-			emptyHeader(h, [
-				emptyTitle(h, ["No runs yet"]),
-				emptyDescription(h, ["Add a target, then start its first run."]),
-			]),
+	listEmpty(h, {
+		icon: "ShieldIcon",
+		title: "No runs yet",
+		description: ["Add a target, then start its first run."],
+		actions: [
 			gatedControl(h, model, "security_audit:run", (isDisabled) =>
 				button(h, { size: "sm", isDisabled, attributes: [h.OnClick(Message.ClickedAddTarget())] }, [
 					icon(h, "PlusIcon"),
@@ -307,8 +309,8 @@ const noTargets = (h: H, model: Model): Html =>
 				]),
 			),
 		],
-		emptyFrameClass("dashed"),
-	)
+		frame: "dashed",
+	})
 
 export const runsBody = (h: H, model: Model, timeZone: string): ReadonlyArray<Html> => {
 	// A failed load drops the table frame and draws the same error block as Overview and Findings.

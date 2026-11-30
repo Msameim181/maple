@@ -5,10 +5,10 @@ import {
 	Authorization,
 	OrganizationAccessDeniedError,
 	SessionAuthorization,
-	TenantSchema,
+	SessionTenantResponse,
 	UnauthorizedError,
 } from "./current-tenant"
-import { AnalystAccess } from "./analyst-access"
+import { EndpointAccess, requires } from "./endpoint-access"
 
 export class CliDeviceStartRequest extends Schema.Class<CliDeviceStartRequest>("CliDeviceStartRequest")({
 	deviceName: Schema.String,
@@ -309,8 +309,8 @@ export class AuthPublicApiGroup extends HttpApiGroup.make("authPublic")
 export class AuthApiGroup extends HttpApiGroup.make("auth")
 	.add(
 		HttpApiEndpoint.get("session", "/session", {
-			success: TenantSchema,
-		}),
+			success: SessionTenantResponse,
+		}).annotate(EndpointAccess, "personal"),
 	)
 	// Renewal for self-hosted sessions, whose tokens are deliberately short-lived.
 	// It sits in the authenticated group because the presented token IS the
@@ -322,7 +322,7 @@ export class AuthApiGroup extends HttpApiGroup.make("auth")
 		HttpApiEndpoint.post("sessionRefresh", "/session/refresh", {
 			success: SelfHostedLoginResponse,
 			error: [SelfHostedAuthDisabledError, UnauthorizedError],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	// Self-hosted OIDC sessions: revoke all of the caller's sessions here and at the IdP.
 	// (`logout` of one session is in `authPublic`: it must accept an idle tab's expired token.)
@@ -330,7 +330,7 @@ export class AuthApiGroup extends HttpApiGroup.make("auth")
 		HttpApiEndpoint.post("logoutAll", "/logout-all", {
 			success: SelfHostedSessionOkResponse,
 			error: [SelfHostedAuthDisabledError, UnauthorizedError, SelfHostedSessionPersistenceError],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.add(
 		HttpApiEndpoint.get("listSessions", "/sessions", {
@@ -342,7 +342,7 @@ export class AuthApiGroup extends HttpApiGroup.make("auth")
 		HttpApiEndpoint.delete("cliSessionRevoke", "/cli/session", {
 			success: CliDeviceActionResponse,
 			error: [CliDeviceConflictError, CliDevicePersistenceError],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.prefix("/api/auth")
 	.middleware(Authorization) {}
@@ -351,17 +351,21 @@ export class AuthApiGroup extends HttpApiGroup.make("auth")
  * Login approvals: each approve mints a credential for the signed-in user, so
  * these accept only a human session, never an API key (`SessionAuthorization`).
  */
+// A pending login's user code approves a CLI session. As a `Redacted` param, server spans,
+// request logs and client errors record it as `REDACTED` with no `RedactedNames` entry.
+const CliUserCodeParams = { userCode: Schema.Redacted(Schema.String) }
+
 export class AuthSessionApiGroup extends HttpApiGroup.make("authSession")
 	.add(
 		HttpApiEndpoint.get("cliDeviceInspect", "/cli/device/:userCode", {
-			params: { userCode: Schema.String },
+			params: CliUserCodeParams,
 			success: CliDeviceInfoResponse,
 			error: [CliDeviceNotFoundError, CliDeviceExpiredError, CliDevicePersistenceError],
-		}),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.add(
 		HttpApiEndpoint.post("cliDeviceApprove", "/cli/device/:userCode/approve", {
-			params: { userCode: Schema.String },
+			params: CliUserCodeParams,
 			success: CliDeviceActionResponse,
 			error: [
 				CliDeviceNotFoundError,
@@ -370,11 +374,11 @@ export class AuthSessionApiGroup extends HttpApiGroup.make("authSession")
 				CliDevicePersistenceError,
 				OrganizationAccessDeniedError,
 			],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, requires("devices:connect")),
 	)
 	.add(
 		HttpApiEndpoint.post("cliDeviceDeny", "/cli/device/:userCode/deny", {
-			params: { userCode: Schema.String },
+			params: CliUserCodeParams,
 			success: CliDeviceActionResponse,
 			error: [
 				CliDeviceNotFoundError,
@@ -382,7 +386,7 @@ export class AuthSessionApiGroup extends HttpApiGroup.make("authSession")
 				CliDeviceConflictError,
 				CliDevicePersistenceError,
 			],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.add(
 		HttpApiEndpoint.get("mcpOAuthAuthorizationInspect", "/mcp/oauth/authorization/:requestId", {
@@ -393,7 +397,7 @@ export class AuthSessionApiGroup extends HttpApiGroup.make("authSession")
 				McpOAuthAuthorizationExpiredError,
 				McpOAuthPersistenceError,
 			],
-		}),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.add(
 		HttpApiEndpoint.post("mcpOAuthAuthorizationApprove", "/mcp/oauth/authorization/:requestId/approve", {
@@ -406,7 +410,7 @@ export class AuthSessionApiGroup extends HttpApiGroup.make("authSession")
 				McpOAuthPersistenceError,
 				OrganizationAccessDeniedError,
 			],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, requires("devices:connect")),
 	)
 	.add(
 		HttpApiEndpoint.post("mcpOAuthAuthorizationDeny", "/mcp/oauth/authorization/:requestId/deny", {
@@ -418,7 +422,7 @@ export class AuthSessionApiGroup extends HttpApiGroup.make("authSession")
 				McpOAuthAuthorizationConflictError,
 				McpOAuthPersistenceError,
 			],
-		}).annotate(AnalystAccess, "personal"),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.prefix("/api/auth")
 	.middleware(SessionAuthorization) {}

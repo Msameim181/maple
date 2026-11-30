@@ -5,7 +5,6 @@ import type { Url } from "foldkit/url"
 import { CheckSession, LoadClerk } from "./command"
 import type { Message } from "./message"
 import { ClerkPhase, type Model, Session } from "./model"
-import * as PageHold from "./page/page-hold"
 import { initCustomer, readKnownToRenderApp } from "./page/onboarding/plan-gate"
 import * as Preload from "./page/preload"
 import * as SignIn from "./page/sign-in"
@@ -39,6 +38,7 @@ export const Flags = Schema.Struct({
 		dashboardFavorites: Schema.Array(Schema.String),
 		rememberedSurfaces: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Shell.NavSurface))),
 		isQuotaApproachingDismissed: Schema.optionalKey(Schema.Boolean),
+		iosPromptDismissedUsers: Schema.optionalKey(Schema.Array(Schema.String)),
 		platform: Schema.optionalKey(Shell.Platform),
 	}),
 })
@@ -64,7 +64,6 @@ export const init: Runtime.RoutingApplicationInit<Model, Message, Flags, Resourc
 		page: null,
 		pageInstances: 0,
 		parkedPages: [],
-		pageHold: PageHold.Model.None(),
 		onboarding: null,
 		clerkSnapshot: null,
 		customer: initCustomer(),

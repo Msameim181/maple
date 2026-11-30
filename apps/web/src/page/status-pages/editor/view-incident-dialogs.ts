@@ -49,6 +49,7 @@ import {
 	localToIso,
 	updateBodyLengthIssue,
 	type UpdateForm,
+	updateStatusIssue,
 } from "../shared/form"
 import { Message } from "./message"
 import type { ComposeStep, Model } from "./model"
@@ -332,7 +333,7 @@ const IMPACT_ENTRIES = Arr.map(StatusPageIncidentImpact.literals, (impact) => ({
 
 /** "Acme Status · status.maple.dev/s/<org key>/acme": the page and where visitors read it. */
 const pageLine = (model: Model, page: V2StatusPage): ReadonlyArray<string> => {
-	const url = pageUrlOf(model, page)
+	const url = Option.getOrNull(pageUrlOf(model, page))
 	return url === null ? [page.name] : [page.name, " · ", Str.replace(/^https?:\/\//u, "")(url)]
 }
 
@@ -690,9 +691,11 @@ const updateWrite = (
 							className: "self-start",
 							value: form.status,
 							onChange: (value) => Message.ChangedUpdateField({ field: "status", value }),
+							// A status the API would refuse stays shown, locked with the reason.
 							options: Arr.map(STATUSES_OF_KIND[form.kind], (status) => ({
 								value: status,
 								label: INCIDENT_STATUS_LABEL[status],
+								lockedReason: updateStatusIssue(incident, status, time.nowMs) ?? undefined,
 							})),
 						}),
 						...(form.status === closingStatus(form.kind)

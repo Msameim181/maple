@@ -11,14 +11,15 @@ import { statusDot } from "@maple/views/ui/status-dot"
 import { sectionHeading } from "../../../kit/section-heading"
 import { HEALTH_TONE } from "../../../integrations/derive"
 import { integrationNotice } from "../../../integrations/kit/notice"
-import { Message } from "../../../integrations/message"
+import type { Message } from "../../../integrations/message"
+import { copyScriptButton, openCloudShellButton, toHub } from "./view-gcp-parts"
+import { GcpMessage } from "./gcp"
 import type { Model } from "../../../integrations/model"
 import { integrationStatusCard } from "../../../integrations/view-integration-card"
 import { gcpConnectors } from "./update-gcp"
 import { gcpConnection } from "./view-gcp-connection"
 import { gcpConfigure } from "./view-gcp-configure"
 import { gcpDialogs } from "./view-gcp-dialogs"
-import { copyScriptButton, openCloudShellButton } from "./view-gcp-parts"
 import { usageBand } from "./view-gcp-workloads"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import { Array as Arr, Order } from "effect"
@@ -28,7 +29,7 @@ type H = HtmlBuilder<Message>
 /** A removed connection whose cleanup script was never seen to run. */
 const cleanupPanels = (h: H, model: Model): ReadonlyArray<Html> =>
 	Arr.map(model.gcpCard.removed, (entry) =>
-		panel(h, { className: "gap-3 border-severity-warn-a3 bg-severity-warn-a1 px-4 py-3" }, [
+		panel(h, { tone: "warn", edge: "warn", className: "gap-3 px-4 py-3" }, [
 			h.div(
 				[],
 				[
@@ -55,7 +56,7 @@ const cleanupPanels = (h: H, model: Model): ReadonlyArray<Html> =>
 					{
 						size: "sm",
 						variant: "outline",
-						attributes: [h.OnClick(Message.ClickedDismissCleanup({ id: entry.id }))],
+						attributes: [h.OnClick(toHub(GcpMessage.ClickedDismissCleanup({ id: entry.id })))],
 					},
 					["Dismiss"],
 				),

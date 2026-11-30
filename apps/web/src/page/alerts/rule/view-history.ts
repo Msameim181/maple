@@ -10,10 +10,9 @@ import {
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { AppRoute, hrefOf } from "../../../route"
 import { button } from "@maple/views/ui/button"
-import { card, cardPanel } from "@maple/views/ui/card"
+import { panel, panelBody, panelHeader } from "@maple/views/ui/panel"
 import { badge } from "@maple/views/ui/display"
 import { empty, emptyDescription, emptyHeader, emptyMedia, emptyTitle } from "@maple/views/ui/empty"
-import { heading } from "@maple/views/ui/heading"
 import { icon } from "@maple/views/ui/icon"
 import * as Menu from "@maple/views/ui/menu"
 import { meter } from "@maple/views/ui/meter"
@@ -30,8 +29,9 @@ import type { Model, StateFilter } from "./model"
 import { incidentMenuId } from "./update"
 import { sectionHeading } from "../../kit/section-heading"
 import { typography, typographyClass } from "@maple/views/ui/typography"
-import { hstack } from "@maple/views/ui/stack"
-import { Array as Arr, String as Str } from "effect"
+import { hstack, vstack } from "@maple/views/ui/stack"
+import { Array as Arr, Option, String as Str } from "effect"
+import { timeToAcknowledge } from "@maple/web-data/alerts/incident-timeline"
 import { textLink } from "@maple/views/ui/text-link"
 
 type H = HtmlBuilder<Message>
@@ -90,51 +90,46 @@ export const historyTab = (
 			]),
 			...(stats.topContributors.length > 0
 				? [
-						h.div(
-							[h.Class("space-y-2")],
-							[
-								heading(h, { level: 3, variant: "section" }, ["Top contributors"]),
-								card(h, [
-									cardPanel(
-										h,
-										Arr.map(stats.topContributors, ([groupKey, count]) =>
-											hstack(h, { gap: "2", attributes: [h.Key(groupKey)] }, [
-												badge(
-													h,
-													{
-														variant: "outline",
-														className:
-															"min-w-0 max-w-[160px] shrink justify-start text-xs",
-														attributes: [h.Title(groupKey)],
-													},
-													[typography(h, { truncate: true }, [groupKey])],
-												),
-												meter(h, {
-													value: count,
-													max: maxContributorCount,
-													className: "h-2 flex-1 bg-muted",
-													fillClassName:
-														count === maxContributorCount
-															? "bg-severity-error"
-															: "bg-severity-warn",
-												}),
-												typography(
-													h,
-													{
-														size: "xs",
-														tone: "muted",
-														numeric: true,
-														className: "shrink-0",
-													},
-													[String(count), "/", String(stats.totalTriggered)],
-												),
-											]),
+						panel(h, {}, [
+							panelHeader(h, { title: "Top contributors" }),
+							panelBody(
+								h,
+								Arr.map(stats.topContributors, ([groupKey, count]) =>
+									hstack(h, { gap: "2", attributes: [h.Key(groupKey)] }, [
+										badge(
+											h,
+											{
+												variant: "outline",
+												className: "min-w-0 max-w-[160px] shrink justify-start",
+												attributes: [h.Title(groupKey)],
+											},
+											[typography(h, { truncate: true }, [groupKey])],
 										),
-										"space-y-2 p-5",
-									),
-								]),
-							],
-						),
+										meter(h, {
+											value: count,
+											max: maxContributorCount,
+											track: "muted",
+											className: "h-2 flex-1",
+											fillClassName:
+												count === maxContributorCount
+													? "bg-severity-error"
+													: "bg-severity-warn",
+										}),
+										typography(
+											h,
+											{
+												size: "xs",
+												tone: "muted",
+												numeric: true,
+												className: "shrink-0",
+											},
+											[String(count), "/", String(stats.totalTriggered)],
+										),
+									]),
+								),
+								"space-y-2 p-5",
+							),
+						]),
 					]
 				: []),
 			filtered.length === 0
@@ -251,17 +246,30 @@ const incidentRow = (
 		]),
 		tableCell(h, [formatAlertDateTimeFull(incident.firstTriggeredAt, timeZone)], "text-xs"),
 		tableCell(h, [
-			h.span(
-				[
-					h.Class(
-						cn(
-							typographyClass({ size: "xs", numeric: true }),
-							isOpen && "text-severity-error font-medium",
+			vstack(h, { gap: "0.5" }, [
+				h.span(
+					[
+						h.Class(
+							cn(
+								typographyClass({ size: "xs", numeric: true }),
+								isOpen && "text-severity-error font-medium",
+							),
 						),
-					),
-				],
-				[formatAlertDuration(incident.firstTriggeredAt, incident.resolvedAt ?? msIso(nowMs))],
-			),
+					],
+					[formatAlertDuration(incident.firstTriggeredAt, incident.resolvedAt ?? msIso(nowMs))],
+				),
+				// How long it stood before anyone first acknowledged it; nothing when nobody did.
+				...Option.match(Option.fromNullishOr(timeToAcknowledge(incident)), {
+					onNone: () => [],
+					onSome: (waited) => [
+						typography(
+							h,
+							{ size: "xs", tone: "muted", numeric: true, className: "whitespace-nowrap" },
+							[`acked in ${waited}`],
+						),
+					],
+				}),
+			]),
 		]),
 		tableCell(h, [
 			incident.errorIssueId != null
@@ -269,7 +277,9 @@ const incidentRow = (
 						h,
 						{
 							href: hrefOf(AppRoute.ErrorIssue({ issueId: incident.errorIssueId, search: {} })),
-							className: "text-xs font-normal underline-offset-4",
+							weight: "normal",
+							size: "xs",
+							className: "underline-offset-4",
 						},
 						["View"],
 					)

@@ -8,7 +8,6 @@ import {
 	UnauthorizedError,
 } from "@maple/domain/http"
 import {
-	makeGetCustomerData,
 	makeGetUserEmail,
 	makeGetVerifiedPrimaryEmail,
 	makeLoginSelfHosted,
@@ -58,9 +57,6 @@ export interface AuthServiceApi {
 	readonly getUserEmail: (userId: string) => Effect.Effect<string | null>
 	/** Null outside Clerk mode, on a failed lookup, or when the primary address is unverified. */
 	readonly getVerifiedPrimaryEmail: (userId: string) => Effect.Effect<string | null>
-	readonly getCustomerData: (
-		tenant: TenantContext,
-	) => Effect.Effect<{ email: string | null; orgName: string | null }>
 }
 
 export class AuthService extends Context.Service<AuthService, AuthServiceApi>()(
@@ -77,8 +73,8 @@ export class AuthService extends Context.Service<AuthService, AuthServiceApi>()(
 				onNone: () => undefined,
 				onSome: (service) => service.verify,
 			})
-			const resolveTenant = makeResolveTenant(env, undefined, undefined, verifyOrgMembership)
-			const resolveMcpTenant = makeResolveMcpTenant(env)
+			const resolveTenant = makeResolveTenant(env, { verifyOrgMembership: verifyOrgMembership })
+			const resolveMcpTenant = makeResolveMcpTenant(env, { customRoleDirectory: verifyOrgMembership })
 			const loginSelfHosted = makeLoginSelfHosted(env)
 			// With OIDC on, renewal checks the session row, refreshes at the IdP and re-reads directory
 			// membership (root-password sessions are exempt). The database is optional so hosts that
@@ -93,7 +89,6 @@ export class AuthService extends Context.Service<AuthService, AuthServiceApi>()(
 			)
 			const getUserEmail = makeGetUserEmail(env)
 			const getVerifiedPrimaryEmail = makeGetVerifiedPrimaryEmail(env)
-			const getCustomerData = makeGetCustomerData(env)
 
 			return {
 				resolveTenant,
@@ -102,7 +97,6 @@ export class AuthService extends Context.Service<AuthService, AuthServiceApi>()(
 				refreshSelfHostedSession,
 				getUserEmail,
 				getVerifiedPrimaryEmail,
-				getCustomerData,
 			} satisfies AuthServiceApi
 		}),
 	},

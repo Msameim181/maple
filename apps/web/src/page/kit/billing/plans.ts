@@ -1,5 +1,6 @@
 import { Array as Arr, Option, String as Str } from "effect"
-export const TRIAL_DURATION_DAYS = 14
+
+// Plan copy: each plan's feature list, description and display name.
 
 const DEFAULT_PLAN = "starter"
 

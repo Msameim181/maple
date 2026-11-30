@@ -10,6 +10,7 @@ import { AppRoute, hrefOf } from "../../../route"
 import type { Message } from "./message"
 import type { Model } from "./model"
 import { hstack, vstack } from "@maple/views/ui/stack"
+import { skeleton } from "@maple/views/ui/skeleton"
 
 type H = HtmlBuilder<Message>
 
@@ -41,7 +42,7 @@ const userList = (h: H, users: ErrorIssueAffectedUsersResponse["users"], search:
 					{
 						href: affectedUserHref(user.userId, search),
 						isMono: true,
-						className: "min-w-0 text-xs",
+						className: "min-w-0",
 						attributes: [h.Title(user.userId)],
 					},
 					[
@@ -52,11 +53,9 @@ const userList = (h: H, users: ErrorIssueAffectedUsersResponse["users"], search:
 						),
 					],
 				),
-				typography(
-					h,
-					{ size: "2xs", tone: "muted", mono: true, numeric: true, className: "shrink-0" },
-					[formatNumber(user.hits)],
-				),
+				typography(h, { size: "2xs", tone: "muted", numeric: true, className: "shrink-0" }, [
+					formatNumber(user.hits),
+				]),
 			]),
 		),
 	)
@@ -99,7 +98,8 @@ export const affectedUsersGroup = (h: H, model: Model): Html =>
 		h,
 		"Affected users",
 		AsyncData.matchData(model.affectedUsers.data, {
-			onEmpty: () => [detailRailRow(h, { label: "Users" }, [muted(h, EMPTY_VALUE)])],
+			// Loading, not empty: a dash would read as "nobody".
+			onEmpty: () => [detailRailRow(h, { label: "Users" }, [skeleton(h, "h-4 w-10")])],
 			onFailure: () => [muted(h, "Couldn't load the users this issue hit.")],
 			onData: (response) =>
 				response.attributed

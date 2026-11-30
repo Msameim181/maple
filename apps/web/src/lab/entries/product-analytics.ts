@@ -28,6 +28,7 @@ const Scenario = Schema.Literals([
 	"funnels",
 	"funnels-bars",
 	"funnels-breakdown",
+	"funnels-by-plan",
 	"funnels-filter",
 	"funnels-new",
 	"funnels-error",
@@ -64,6 +65,7 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
+// The leavers agree with PATHS below: nobody leaves by a route the paths chart does not draw.
 const FUNNEL: ReadonlyArray<FunnelRow> = [
 	{ name: "signup_started", value: 1_206 },
 	{
@@ -88,9 +90,10 @@ const FUNNEL: ReadonlyArray<FunnelRow> = [
 		sinceStartP50Ms: 2 * HOUR,
 		sinceStartP90Ms: 27 * HOUR,
 		leavers: [
-			{ name: "", count: 190 },
-			{ name: "docs_opened", count: 96 },
-			{ name: "query_run", count: 41 },
+			{ name: "dashboard_viewed", count: 130 },
+			{ name: "onboarding_viewed", count: 96 },
+			{ name: "docs_opened", count: 70 },
+			{ name: "", count: 27 },
 		],
 	},
 	{
@@ -102,8 +105,8 @@ const FUNNEL: ReadonlyArray<FunnelRow> = [
 		sinceStartP90Ms: 6 * DAY + 8 * HOUR,
 		leavers: [
 			{ name: "dashboard_created", count: 140 },
-			{ name: "query_run", count: 88 },
-			{ name: "", count: 61 },
+			{ name: "alert_created", count: 58 },
+			{ name: "", count: 52 },
 		],
 	},
 ]
@@ -129,10 +132,32 @@ const FUNNEL_BY_SOURCE: ReadonlyArray<FunnelGroupRow> = Arr.flatMap(GROUPS, ([gr
 	Arr.map(FUNNEL, (row, index) => ({ name: row.name, value: counts[index] ?? 0, group })),
 )
 
+/** The same funnel split by the users' current `plan` property. Each step adds up to FUNNEL's. */
+const FUNNEL_BY_PLAN: ReadonlyArray<FunnelGroupRow> = Arr.flatMap(
+	[
+		["free", [702, 401, 99, 4]],
+		["pro", [318, 241, 214, 43]],
+		["team", [96, 81, 70, 14]],
+		["(none)", [90, 19, 5, 0]],
+	] as const,
+	([group, counts]) =>
+		Arr.map(FUNNEL, (row, index) => ({ name: row.name, value: counts[index] ?? 0, group })),
+)
+
 const ATTRIBUTE_KEYS: ReadonlyArray<AttributeKeyRow> = [
 	{ attributeKey: "plan", usageCount: 742 },
 	{ attributeKey: "method", usageCount: 742 },
 	{ attributeKey: "source", usageCount: 388 },
+]
+
+const USER_PROPERTY_KEYS: ReadonlyArray<AttributeKeyRow> = [
+	{ attributeKey: "plan", usageCount: 1204 },
+	{ attributeKey: "role", usageCount: 1190 },
+]
+
+const GROUP_PROPERTY_KEYS: ReadonlyArray<AttributeKeyRow> = [
+	{ attributeKey: "tier", usageCount: 318 },
+	{ attributeKey: "industry", usageCount: 140 },
 ]
 
 const PATHS: ReadonlyArray<PathsRow> = [
@@ -221,12 +246,14 @@ const searchOf = (scenario: Scenario): Search => {
 					step.kind === "event" && step.eventName === "signup_completed"
 						? { ...step, attributeEquals: { method: "google" } }
 						: step.kind === "event" && step.eventName === "plan_started"
-							? { ...step, attributeEquals: { plan: "startup" } }
+							? { ...step, attributeEquals: { plan: "pro" } }
 							: step,
 				),
 			}
 		case "funnels-breakdown":
 			return { tab: "funnels", steps: SIGNUP_TO_PAID, within: WITHIN_SECONDS, breakdown: "utmSource" }
+		case "funnels-by-plan":
+			return { tab: "funnels", steps: SIGNUP_TO_PAID, within: WITHIN_SECONDS, breakdown: "user:plan" }
 		case "funnels-new":
 			return { tab: "funnels" }
 		case "paths":
@@ -258,8 +285,10 @@ const init = (flags: typeof Flags.Type) => {
 					}
 				: loaded(FUNNEL),
 		previousFunnel: loaded(PREVIOUS_FUNNEL),
-		funnelBreakdown: loaded(FUNNEL_BY_SOURCE),
+		funnelBreakdown: loaded(scenario === "funnels-by-plan" ? FUNNEL_BY_PLAN : FUNNEL_BY_SOURCE),
 		attributeKeys: loaded(ATTRIBUTE_KEYS),
+		userPropertyKeys: loaded(USER_PROPERTY_KEYS),
+		groupPropertyKeys: loaded(GROUP_PROPERTY_KEYS),
 		pages: loaded(
 			Arr.map(BREAKDOWNS.entryPaths, (row) => ({ pagePath: row.name, pageViews: row.count })),
 		),

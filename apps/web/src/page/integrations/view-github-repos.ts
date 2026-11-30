@@ -13,17 +13,33 @@ import { panel, panelHeader } from "@maple/views/ui/panel"
 import * as Popover from "@maple/views/ui/popover"
 import { searchInput } from "@maple/views/ui/search-input"
 import { spinner } from "@maple/views/ui/spinner"
+import { errorState } from "@maple/views/ui/error-state"
+import type { LoadFailure } from "@maple/views/data/load-failure"
 import { truncatedText } from "@maple/views/ui/truncated-text"
 import { relativeTime } from "../kit/relative-time"
-import { branchPopoverId } from "./github"
+import { branchPopoverId, GithubMessage } from "./github"
 import { Message } from "./message"
 import type { Model } from "./model"
 import { githubStatusOf, trackedBranchOf } from "./update-github"
 import { typography, typographyClass } from "@maple/views/ui/typography"
-import { hstack, hstackClass, vstack } from "@maple/views/ui/stack"
+import { hstack, hstackClass } from "@maple/views/ui/stack"
 import { Array as Arr, String as Str, Option } from "effect"
 import { dividedList } from "@maple/views/ui/rule"
 import { textLink } from "@maple/views/ui/text-link"
+
+/** A GitHub module message, as the hub carries it. */
+/** The installation's repository discovery failed; reconnecting runs it again. */
+const DISCOVERY_FAILURE: LoadFailure = {
+	_tag: "@maple/web/github/DiscoveryFailed",
+	type: "api_error",
+	code: "github_discovery_failed",
+	title: "Couldn't discover repositories",
+	message: "Reconnect GitHub to try again.",
+	retryable: false,
+	recovery: "none",
+}
+
+export const toHub = (message: GithubMessage): Message => Message.GotGithubMessage({ message })
 
 type H = HtmlBuilder<Message>
 
@@ -43,7 +59,9 @@ const repoLink = (h: H, repo: GithubRepoSummary): Html =>
 			{
 				href: repo.htmlUrl,
 				tone: "inherit",
-				className: "group max-w-full truncate text-sm font-medium",
+				weight: "medium",
+				size: "sm",
+				className: "group max-w-full truncate",
 				attributes: [h.Target("_blank"), h.Rel("noreferrer")],
 			},
 			[
@@ -86,8 +104,8 @@ const branchContent = (h: H, model: Model, repo: GithubRepoSummary): ReadonlyArr
 								id: `${branchPopoverId(repo.id)}-search`,
 								value: query,
 								placeholder: "Search branches…",
-								onInput: (value) => Message.ChangedBranchQuery({ value }),
-								onClear: Message.ChangedBranchQuery({ value: "" }),
+								onInput: (value) => toHub(GithubMessage.ChangedBranchQuery({ value })),
+								onClear: toHub(GithubMessage.ChangedBranchQuery({ value: "" })),
 							}),
 						],
 					),
@@ -103,7 +121,9 @@ const branchContent = (h: H, model: Model, repo: GithubRepoSummary): ReadonlyArr
 					]
 				: Arr.map(filtered, (branch) =>
 						listRow(h, {
-							onClick: Message.ClickedBranch({ repoId: repo.id, branch: branch.name }),
+							onClick: toHub(
+								GithubMessage.ClickedBranch({ repoId: repo.id, branch: branch.name }),
+							),
 							density: "compact",
 							className: "cursor-pointer gap-2 rounded-md px-2",
 							leading: icon(h, "CheckIcon", {
@@ -203,7 +223,7 @@ const removedRow = (h: H, model: Model, repo: GithubRepoSummary): Html =>
 				className: "shrink-0",
 				isDisabled: model.githubCard.deletingRepo !== null,
 				isLoading: model.githubCard.deletingRepo === repo.id,
-				attributes: [h.OnClick(Message.ClickedRepoDelete({ repoId: repo.id }))],
+				attributes: [h.OnClick(toHub(GithubMessage.ClickedRepoDelete({ repoId: repo.id })))],
 			},
 			[icon(h, "TrashIcon"), "Delete"],
 		),
@@ -259,18 +279,13 @@ export const repositoriesPanels = (
 				]
 			: discovery?._tag === "Failed"
 				? [
-						vstack(h, { gap: "3", align: "start", className: "px-4 py-6 text-sm" }, [
-							typography(h, { tone: "destructive", as: "p" }, [discovery.message]),
-							button(
-								h,
-								{
-									variant: "outline",
-									isDisabled: model.connect.isStarting,
-									attributes: [h.OnClick(Message.ClickedConnect())],
-								},
-								["Reconnect GitHub"],
-							),
-						]),
+						errorState(h, {
+							failure: DISCOVERY_FAILURE,
+							message: discovery.message,
+							variant: "inline",
+							secondaryAction: { label: "Reconnect GitHub", onClick: Message.ClickedConnect() },
+							className: "px-4",
+						}),
 					]
 				: []
 	return [
@@ -340,9 +355,9 @@ export const repositoriesPanels = (
 									h,
 									{
 										href: "https://github.com/settings/installations",
-										tone: "inherit",
-										className:
-											"inline font-medium underline hover:text-foreground active:text-foreground",
+										tone: "muted",
+										weight: "medium",
+										className: "inline underline",
 										attributes: [h.Target("_blank"), h.Rel("noreferrer")],
 									},
 									["Maple GitHub App"],
@@ -375,7 +390,7 @@ export const repoDialogs = (h: H, model: Model): ReadonlyArray<Html> => {
 		confirmDialog(h, {
 			slotId: "github-repo-delete",
 			model: model.githubCard.deleteDialog,
-			toParentMessage: (message) => Message.GotRepoDeleteDialogMessage({ message }),
+			toParentMessage: (message) => toHub(GithubMessage.GotRepoDeleteDialogMessage({ message })),
 			title: "Delete repository from Maple?",
 			description: [
 				"This permanently removes",
@@ -385,12 +400,12 @@ export const repoDialogs = (h: H, model: Model): ReadonlyArray<Html> => {
 			],
 			confirmLabel: "Delete repository",
 			isPending: model.githubCard.deletingRepo !== null,
-			onConfirm: Message.ConfirmedRepoDelete(),
+			onConfirm: toHub(GithubMessage.ConfirmedRepoDelete()),
 		}),
 		confirmDialog(h, {
 			slotId: "github-branch-change",
 			model: model.githubCard.branchDialog,
-			toParentMessage: (message) => Message.GotBranchDialogMessage({ message }),
+			toParentMessage: (message) => toHub(GithubMessage.GotBranchDialogMessage({ message })),
 			title: "Change tracked branch?",
 			description: [
 				"This switches ",
@@ -408,7 +423,7 @@ export const repoDialogs = (h: H, model: Model): ReadonlyArray<Html> => {
 			isPending:
 				pending !== null &&
 				Arr.some(model.githubCard.savingBranches, (entry) => entry.repoId === pending.repoId),
-			onConfirm: Message.ConfirmedBranch(),
+			onConfirm: toHub(GithubMessage.ConfirmedBranch()),
 		}),
 	]
 }
@@ -425,7 +440,7 @@ const branchSelector = (h: H, model: Model, repo: GithubRepoSummary): Html => {
 		model: popover,
 		view: Popover.view,
 		toParentMessage: (message: Popover.Message) =>
-			Message.GotBranchPopoverMessage({ repoId: repo.id, message }),
+			toHub(GithubMessage.GotBranchPopoverMessage({ repoId: repo.id, message })),
 		viewInputs: {
 			className: "w-72 p-0",
 			toView: ({ trigger, withTrigger }) =>

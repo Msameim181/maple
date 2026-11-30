@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	DashboardDocument,
@@ -34,6 +35,13 @@ import { subscriptions } from "./subscription"
 
 const orgId = Schema.decodeSync(OrgId)("org_acme")
 const context: PageContext = { orgId, pinnedNamespace: null, timeZone: "UTC" }
+/** The session answering with a role that may edit and share dashboards. */
+const asEditor = (model: Model): Model =>
+	update(
+		model,
+		Message.CompletedFetchSession({ orgId, grants: Policy.grantsOf(["org:engineer"]) }),
+		context,
+	).model
 const NOW = Date.parse("2026-10-01T12:00:00Z")
 const DASHBOARD_ID = "dash_platform"
 
@@ -88,7 +96,7 @@ const blankBoard = documentNamed("Platform overview", [])
 /** Entered with `?mode=edit`, clocked, and still waiting on the live board. */
 const waiting = (): Model =>
 	pageUpdate(
-		init({ dashboardId: DASHBOARD_ID, search: { mode: "edit" } }, context).model,
+		asEditor(init({ dashboardId: DASHBOARD_ID, search: { mode: "edit" } }, context).model),
 		Message.CompletedReadClock({ nowMs: NOW }),
 	).model
 
@@ -206,7 +214,7 @@ describe("dashboard board load fallback", () => {
 		expect(recovered.status).toBe("Ready")
 	})
 
-	test("Retry sync on a shown snapshot reconnects without reading it again", () => {
+	test("Sync again on a shown snapshot reconnects without reading it again", () => {
 		const retried = pageUpdate(snapshotShown(), Message.ClickedRetrySync())
 		expect(retried.commands).toBeUndefined()
 		expect(retried.outMessage?._tag).toBe("RequestedReconnectOrgCollections")
@@ -226,7 +234,7 @@ describe("dashboard board load fallback", () => {
 			),
 			themeResolved(),
 			expectView(text(/this dashboard is a snapshot loaded over HTTP/)).toExist(),
-			expectView(role("button", { name: "Retry sync" })).toExist(),
+			expectView(role("button", { name: "Sync again" })).toExist(),
 			expectView(role("button", { name: "Edit dashboard" })).toBeDisabled(),
 		)
 	})

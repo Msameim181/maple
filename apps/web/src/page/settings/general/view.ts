@@ -70,8 +70,10 @@ const orgAvatar = (h: H, name: string): Html =>
 	avatarFallback(
 		h,
 		{
-			className: "size-8 rounded-md bg-transparent size-full",
-			fallbackClassName: `rounded-[inherit] text-xs font-semibold ${warmAvatarTone(name)}`,
+			corners: "square",
+			fill: "none",
+			className: "size-full",
+			fallbackClassName: `font-semibold ${warmAvatarTone(name)}`,
 		},
 		initialsFrom(name),
 	)
@@ -268,7 +270,7 @@ const loaded = (h: H, model: Model, org: OrgInfo, isKnownMember: boolean): Html 
 	settingsSections(h, [
 		...adminOnlyNotice(h, {
 			isKnownMember: isKnownMember && !canManage(model),
-			subject: "organization settings",
+			permission: "organization:manage",
 			adminName: AsyncData.getOrElse(
 				AsyncData.map(model.admins, (admins) => admins.firstAdminName),
 				() => null,

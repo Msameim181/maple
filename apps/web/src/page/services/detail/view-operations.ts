@@ -86,7 +86,7 @@ const operationRow = (
 			barCell(
 				h,
 				{ value: op.estimatedSpanCount, max: context.maxCalls, tone: "calls" },
-				typography(h, { size: "xs", tone: "foreground", mono: true, numeric: true }, [
+				typography(h, { size: "xs", tone: "foreground", numeric: true }, [
 					...(op.estimatedSpanCount > op.spanCount ? ["~"] : []),
 					formatRate(callsPerSecond(op.estimatedSpanCount, context.seconds)),
 				]),
@@ -125,6 +125,7 @@ const operationRow = (
 							color: context.color,
 							className: "ml-auto h-5 w-24",
 							revision: 0,
+							animatesEntrance: false,
 							fillOpacity: [0.5, 0.1],
 						},
 						toParentMessage: toSparkline,

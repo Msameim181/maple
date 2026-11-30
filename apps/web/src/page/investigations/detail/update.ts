@@ -235,7 +235,8 @@ const replace = (model: Model, timeZone: string): Model =>
 	placeGraph(modifyFields(model, { canvas: (canvas) => ({ ...canvas, movedByUser: false }) }), timeZone)
 
 /** The header's primary button, by status. */
-const primaryKind = (investigation: V2Investigation): "resolve" | "restart" =>
+/** What the header's primary button does: "restart" is a new AI run (Run again, Reopen). */
+export const primaryKind = (investigation: V2Investigation): "resolve" | "restart" =>
 	investigation.status === "failed" ||
 	investigation.status === "inconclusive" ||
 	investigation.status === "resolved"
@@ -276,6 +277,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 				onSome: (investigation) => startWrite(model, primaryKind(investigation)),
 			}),
 		// Retry mints a fresh scoped collection; the bumped attempt resubscribes onto one.
+		ClickedRetryEscalation: () => followOverview({ ...model, escalation: Keyed.idle() }, context),
 		ClickedRetrySync: () => ({
 			model: { ...model, sync: { _tag: "Loading" }, syncAttempt: model.syncAttempt + 1 },
 		}),

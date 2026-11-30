@@ -128,6 +128,13 @@ export const GcpResourceNumber = Schema.String.check(Schema.isPattern(/^[0-9]{1,
 )
 export type GcpResourceNumber = Schema.Schema.Type<typeof GcpResourceNumber>
 
+/** A Google Cloud location as Security Command Center names it: `global`, or a region like `us-central1`. */
+export const GcpLocation = Schema.String.check(Schema.isPattern(/^(global|[a-z]+-[a-z]+[0-9]{1,2})$/u)).pipe(
+	Schema.brand("@maple/GcpLocation"),
+	Schema.annotate({ identifier: "@maple/GcpLocation", title: "Google Cloud Location" }),
+)
+export type GcpLocation = Schema.Schema.Type<typeof GcpLocation>
+
 export const SearchConsoleSiteId = MapleUuidId("@maple/SearchConsoleSiteId", "Search Console Site ID")
 export type SearchConsoleSiteId = Schema.Schema.Type<typeof SearchConsoleSiteId>
 
@@ -146,6 +153,9 @@ export type AwsConnectionId = Schema.Schema.Type<typeof AwsConnectionId>
 
 export const CostSourceId = MapleUuidId("@maple/CostSourceId", "Cost Source ID")
 export type CostSourceId = Schema.Schema.Type<typeof CostSourceId>
+
+export const CostServiceLinkId = MapleUuidId("@maple/CostServiceLinkId", "Cost Service Link ID")
+export type CostServiceLinkId = Schema.Schema.Type<typeof CostServiceLinkId>
 
 export const SavedViewId = MapleUuidId("@maple/SavedViewId", "Saved View ID")
 export type SavedViewId = Schema.Schema.Type<typeof SavedViewId>
@@ -485,6 +495,9 @@ export const IngestAttributeMappingId = MapleUuidId(
 	"Ingest Attribute Mapping ID",
 )
 export type IngestAttributeMappingId = Schema.Schema.Type<typeof IngestAttributeMappingId>
+
+export const SourceMapFileId = MapleUuidId("@maple/SourceMapFileId", "Source Map File ID")
+export type SourceMapFileId = Schema.Schema.Type<typeof SourceMapFileId>
 
 export const IngestMappingSourceContext = Schema.Literals(["span", "resource"]).annotate({
 	identifier: "@maple/IngestMappingSourceContext",

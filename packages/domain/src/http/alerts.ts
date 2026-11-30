@@ -150,7 +150,14 @@ export const AlertIncidentHoldReason = Schema.Literals([
 })
 export type AlertIncidentHoldReason = Schema.Schema.Type<typeof AlertIncidentHoldReason>
 
-export const AlertIncidentAckSource = Schema.Literals(["web", "api", "mcp", "slack", "discord"]).annotate({
+export const AlertIncidentAckSource = Schema.Literals([
+	"web",
+	"api",
+	"mcp",
+	"slack",
+	"discord",
+	"mobile",
+]).annotate({
 	identifier: "@maple/AlertIncidentAckSource",
 	title: "Alert Incident Acknowledgement Source",
 })
@@ -166,6 +173,8 @@ export const AlertIncidentEventType = Schema.Literals([
 	"unacknowledged",
 	"ack_cleared",
 	"paged",
+	"on_call_gap",
+	"resolved",
 ]).annotate({
 	identifier: "@maple/AlertIncidentEventType",
 	title: "Alert Incident Event Type",
@@ -1066,6 +1075,8 @@ export class AlertIncidentDocument extends Schema.Class<AlertIncidentDocument>("
 	/** Display name of whoever acknowledged, as the source reported it. */
 	acknowledgedByName: Schema.NullOr(Schema.String),
 	acknowledgedVia: Schema.NullOr(AlertIncidentAckSource),
+	/** When the incident was first acknowledged; kept after it is unacknowledged or resolves. */
+	firstAcknowledgedAt: Schema.NullOr(IsoDateTimeString),
 	errorIssueId: Schema.NullOr(ErrorIssueId),
 	/** Anomaly rules only: the anomaly incident this alert incident pages on. */
 	anomalyIncidentId: Schema.optionalKey(Schema.NullOr(AnomalyIncidentId)),
@@ -1084,7 +1095,7 @@ export const AlertIncidentPage = Schema.Struct({
 	userId: UserId,
 	/** The member's display name, or null when the directory could not name them. */
 	name: Schema.NullOr(Schema.String),
-	/** `email`, or the chat connector of the direct message (`slack`, `discord`). */
+	/** `email`, `push` (their phones), or the chat connector of the direct message (`slack`, `discord`). */
 	channel: Schema.String,
 	status: AlertIncidentPageStatus,
 	/** Why it was not sent, for a `failed` or `skipped` page. */
@@ -1104,6 +1115,8 @@ export class AlertIncidentEventDocument extends Schema.Class<AlertIncidentEventD
 	source: Schema.NullOr(AlertIncidentAckSource),
 	/** Set on a `paged` event. */
 	page: Schema.optionalKey(AlertIncidentPage),
+	/** Set on an `on_call_gap` event: the schedules that had nobody on call. */
+	detail: Schema.optionalKey(Schema.String),
 	createdAt: IsoDateTimeString,
 }) {}
 
@@ -1160,7 +1173,8 @@ export class AlertForbiddenError extends HttpTaggedError<AlertForbiddenError>()(
 		message: "You do not have permission to perform this alert operation.",
 		retry: "never",
 		recovery: "request_access",
-		exposure: "redacted",
+		// Every message names the permission or scope missing, which is what the viewer needs.
+		exposure: "public_message",
 	},
 ) {}
 

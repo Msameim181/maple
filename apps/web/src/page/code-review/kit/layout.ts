@@ -1,10 +1,12 @@
+import type { AiCardGate } from "@maple/domain/billing"
+import { aiCardNotice } from "../../kit/billing/ai-card-gate"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { AppRoute, hrefOf } from "../../../route"
 import type { IconName } from "@maple/views/ui/icon"
+import { listToolbar } from "../../kit/list-toolbar"
 import { dashboardPage } from "../../kit/dashboard-page"
 import { linkTabStrip } from "../../kit/underline-tabs"
 import type { WindowSearch } from "./frame"
-import { hstackClass } from "@maple/views/ui/stack"
 import { Array as Arr, Record as Rec, Option } from "effect"
 
 export type CodeReviewTab = "analytics" | "pull-requests" | "ci" | "team" | "issues" | "settings"
@@ -70,6 +72,8 @@ export type LayoutOptions<M> = Readonly<{
 	filters?: ReadonlyArray<Html>
 	/** The page's own sheet or dialog, rendered after the content. */
 	overlay?: Html
+	/** Reviews run on Maple AI: a notice above the content asks for a card first. */
+	aiCardGate?: AiCardGate
 	h: HtmlBuilder<M>
 }>
 
@@ -100,11 +104,14 @@ const tabs = <M>(options: LayoutOptions<M>): Html => {
 }
 
 /** The frame every Code Review tab renders in. */
-export const codeReviewLayout = <M>(options: LayoutOptions<M>, children: ReadonlyArray<Html>): Html => {
+export const codeReviewLayout = <M>(options: LayoutOptions<M>, content: ReadonlyArray<Html>): Html => {
+	const children =
+		options.aiCardGate === undefined ? content : [aiCardNotice(options.h, options.aiCardGate), ...content]
 	const page = dashboardPage(
 		options.h,
 		{
 			title: "Review & CI",
+			description: "AI reviews of your pull requests, and the CI runs behind them.",
 			actions: options.toolbar,
 			tabs: tabs(options),
 			gap: "lg",
@@ -112,10 +119,7 @@ export const codeReviewLayout = <M>(options: LayoutOptions<M>, children: Readonl
 		},
 		options.filters === undefined || options.filters.length === 0
 			? children
-			: [
-					options.h.div([options.h.Class(hstackClass({ gap: "2", wrap: true }))], options.filters),
-					...children,
-				],
+			: [listToolbar(options.h, { className: "pb-0", trailing: options.filters }), ...children],
 	)
 	return options.overlay === undefined
 		? page

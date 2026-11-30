@@ -6,7 +6,7 @@ import type { Html, HtmlBuilder } from "foldkit/html"
 import { alert, alertDescription, alertTitle } from "@maple/views/ui/alert"
 import { borderedBox } from "@maple/views/ui/bordered-box"
 import { confirmDialog } from "@maple/views/ui/confirm-dialog"
-import { empty, emptyDescription, emptyHeader, emptyMedia, emptyTitle } from "@maple/views/ui/empty"
+import { listEmpty } from "../../kit/list-empty"
 import { errorState } from "@maple/views/ui/error-state"
 import { eyebrow } from "@maple/views/ui/eyebrow"
 import { icon, rowIcon } from "@maple/views/ui/icon"
@@ -14,7 +14,6 @@ import * as Menu from "@maple/views/ui/menu"
 import type { MenuEntry } from "@maple/views/ui/menu-view"
 import { personLabel } from "@maple/views/ui/person-avatar"
 import { rowActionsMenu } from "@maple/views/ui/row-actions-menu"
-import { emptyActions } from "@maple/views/ui/signal-empty-state"
 import { skeleton } from "@maple/views/ui/skeleton"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import { textLink } from "@maple/views/ui/text-link"
@@ -22,11 +21,13 @@ import { typography } from "@maple/views/ui/typography"
 import { sectionHeading } from "../../kit/section-heading"
 import { formatShiftEdge, formatUntil, newScheduleHref, scheduleHref } from "../shared/oncall-schedules"
 import { memberName, memberOf } from "../shared/org-members"
+import { coverageGapsText, departedText } from "../shared/schedule-health"
+import { rowWarning, rowWarnings } from "../../kit/row-warning"
 import { Message } from "./message"
 import { type Model } from "./model"
 import { DELETE_SCHEDULE_DIALOG_ID, scheduleMenuId } from "./update"
 import { dividedList } from "@maple/views/ui/rule"
-import { canManageAlerts } from "../../kit/session-grants"
+import { canManageOnCall } from "../../kit/session-grants"
 import { gatedEntries, gatedLinkButton } from "../../kit/gated-controls"
 import { toEpochMs } from "@maple/ui/lib/time-format"
 
@@ -58,6 +59,21 @@ const onCallPerson = (h: H, model: Model, schedule: V2OnCallSchedule, withZone: 
 const layerCount = (schedule: V2OnCallSchedule) =>
 	`${schedule.layers.length} ${pluralize(schedule.layers.length, "layer")}`
 
+/** Under the row's name: the gaps ahead and the participants who left; nothing for a healthy schedule. */
+const scheduleWarnings = (h: H, model: Model, schedule: V2OnCallSchedule): ReadonlyArray<Html> => {
+	const warnings = [
+		...Option.match(coverageGapsText(schedule), {
+			onNone: () => [],
+			onSome: (text) => [rowWarning(h, { icon: "AlertWarningIcon", text })],
+		}),
+		...Option.match(departedText(model.members, schedule), {
+			onNone: () => [],
+			onSome: (text) => [rowWarning(h, { icon: "UserIcon", text })],
+		}),
+	]
+	return warnings.length === 0 ? [] : [rowWarnings(h, warnings)]
+}
+
 const scheduleRow = (h: H, model: Model, schedule: V2OnCallSchedule, nowMs: number): Html => {
 	const menuId = scheduleMenuId(schedule.id)
 	const entries: ReadonlyArray<MenuEntry> = [
@@ -87,8 +103,8 @@ const scheduleRow = (h: H, model: Model, schedule: V2OnCallSchedule, nowMs: numb
 							h,
 							{
 								href: scheduleHref(schedule.id),
-								tone: "muted",
-								className: "min-w-0 text-foreground",
+								tone: "foreground",
+								className: "min-w-0",
 							},
 							[
 								typography(h, { size: "sm", weight: "medium", truncate: true }, [
@@ -99,6 +115,7 @@ const scheduleRow = (h: H, model: Model, schedule: V2OnCallSchedule, nowMs: numb
 						typography(h, { size: "xs", tone: "muted", truncate: true }, [
 							`${schedule.time_zone} · ${layerCount(schedule)}`,
 						]),
+						...scheduleWarnings(h, model, schedule),
 					]),
 				]),
 				hstack(h, { gap: "4", className: "w-full pl-7 sm:w-auto sm:pl-0" }, [
@@ -119,7 +136,7 @@ const scheduleRow = (h: H, model: Model, schedule: V2OnCallSchedule, nowMs: numb
 					rowActionsMenu(h, {
 						slotId: menuId,
 						model: model.menus[menuId] ?? Menu.init(menuId),
-						entries: gatedEntries(model, "alerts:manage", entries),
+						entries: gatedEntries(model, "oncall:manage", entries),
 						label: `Actions for ${schedule.name}`,
 						toParentMessage: (message) => Message.GotRowMenuMessage({ menuId, message }),
 					}),
@@ -130,26 +147,21 @@ const scheduleRow = (h: H, model: Model, schedule: V2OnCallSchedule, nowMs: numb
 }
 
 const schedulesEmpty = (h: H, model: Model): Html =>
-	empty(
-		h,
-		[
-			emptyHeader(h, [
-				emptyMedia(h, { variant: "icon" }, [icon(h, "CalendarIcon", { size: 18 })]),
-				emptyTitle(h, ["No on-call schedules yet"]),
-				emptyDescription(h, [
-					"A schedule says who is on call when: people take turns in layers that hand off daily, weekly or every few hours, and overrides cover swaps. Escalation chains page whoever is on call.",
-					...(canManageAlerts(model) ? [] : [" Ask an org admin to create one."]),
-				]),
-			]),
-			emptyActions(h, [
-				gatedLinkButton(h, model, "alerts:manage", { size: "sm", href: newScheduleHref() }, [
-					icon(h, "PlusIcon"),
-					"Create schedule",
-				]),
+	listEmpty(h, {
+		icon: "CalendarIcon",
+		title: "No on-call schedules yet",
+		description: [
+			"A schedule says who is on call when: people take turns in layers that hand off daily, weekly or every few hours, and overrides cover swaps. Escalation chains page whoever is on call.",
+			...(canManageOnCall(model) ? [] : [" Ask an org admin to create one."]),
+		],
+		actions: [
+			gatedLinkButton(h, model, "oncall:manage", { size: "sm", href: newScheduleHref() }, [
+				icon(h, "PlusIcon"),
+				"Create schedule",
 			]),
 		],
-		"py-12",
-	)
+		docs: "onCallSchedules",
+	})
 
 const schedulesList = (h: H, model: Model, schedules: ReadonlyArray<V2OnCallSchedule>, nowMs: number): Html =>
 	schedules.length === 0

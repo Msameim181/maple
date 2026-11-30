@@ -524,6 +524,9 @@ describe("V2 alerts wire format", () => {
 				starts_at: "2026-11-09T08:00:00.000Z",
 				ends_at: "2026-11-16T08:00:00.000Z",
 			},
+			coverage_gaps: [{ starts_at: "2026-11-14T16:00:00.000Z", ends_at: "2026-11-16T08:00:00.000Z" }],
+			departed_user_ids: ["user_ben"],
+			calendar_feed_created_at: null,
 			chain_ids: [],
 			created_at: "2026-11-06T00:00:00.000Z",
 			updated_at: "2026-11-06T00:00:00.000Z",
@@ -634,6 +637,7 @@ describe("V2 alerts wire format", () => {
 			acknowledged_at: null,
 			acknowledged_by: null,
 			acknowledged_via: null,
+			first_acknowledged_at: null,
 			error_issue_id: null,
 			escalation: {
 				chain_id: encodePublicId("esc", INCIDENT_CHAIN_UUID),
@@ -645,6 +649,7 @@ describe("V2 alerts wire format", () => {
 				pass_count: 2,
 				steps_sent: 1,
 				next_step_at: "2026-07-15T09:25:00.000Z",
+				next_step_people: [{ user_id: "user_2Nk8mXqPfR3yZ1aB4cD5eF6g", name: "Priya Shah" }],
 			},
 			silence_id: null,
 			silenced_at: null,
@@ -672,6 +677,7 @@ describe("V2 alerts wire format", () => {
 			pass_count: 1,
 			steps_sent: 0,
 			next_step_at: null,
+			next_step_people: [],
 		}
 		expect(Result.isSuccess(decode(escalation))).toBe(true)
 		expect(Result.isSuccess(decode(null))).toBe(true)

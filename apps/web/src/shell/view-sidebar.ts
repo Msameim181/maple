@@ -18,6 +18,7 @@ import {
 	sidebarMenuButton,
 	sidebarMenuItem,
 } from "@maple/views/ui/sidebar"
+import { iosAppPrompt } from "./ios-app-prompt"
 import { isSameMenu, triggerIdOf } from "./menus"
 import { Menu, Message } from "./message"
 import { type Model, type ShellClerk, shellAudience } from "./model"
@@ -323,8 +324,11 @@ export const userAvatar = (
 	avatarFallback(
 		h,
 		{
-			className: cn("bg-muted", className ?? "size-6 rounded-md text-3xs"),
-			fallbackClassName: cn("rounded-[inherit] font-medium", warmAvatarTone(image?.label ?? initials)),
+			corners: "square",
+			fill: "muted",
+			size: className === undefined ? "sm" : "default",
+			className: className ?? "size-6",
+			fallbackClassName: cn("font-medium", warmAvatarTone(image?.label ?? initials)),
 			imageUrl: image?.url,
 			imageLabel: image?.label,
 		},
@@ -414,11 +418,12 @@ export const shellSidebarFooter = (
 			],
 			[],
 		),
+		...iosAppPrompt(h, model, clerk),
 		sidebarMenu(h, undefined, [
 			// A row of the footer's list, so it keeps the list's 4px rhythm.
 			...onCallPill(h, shellOnCallStatus(model), tip, !model.isSidebarOpen && !model.isMobile),
-			// An analyst sets nothing up: their account is in the user menu below.
-			...(shellAudience(clerk) === "analyst"
+			// An analyst, or a role limited to namespaces, sets nothing up: their account is in the user menu below.
+			...(shellAudience(clerk) !== "operator"
 				? []
 				: [
 						footerNavRow(
@@ -465,7 +470,7 @@ export const navBadge = (h: HtmlBuilder<Message>, label: string, className?: str
 			badge(
 				h,
 				{
-					className: "border border-border bg-transparent font-medium text-muted-foreground",
+					className: "border border-border bg-transparent text-muted-foreground",
 					variant: "tag",
 				},
 				[label],

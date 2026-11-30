@@ -47,11 +47,11 @@ export const shellNavGroups = (clerk: ShellClerk | null = null): ReadonlyArray<N
 		(clerk !== null && Option.exists(clerk.maybeOrganization, (organization) => organization.flags[name]))
 	const canReadSecurity =
 		!isClerkAuthEnabled ||
-		(clerk !== null && Option.exists(clerk.maybeRole, (role) => Policy.can([role], "security:manage")))
+		(clerk !== null &&
+			Option.exists(clerk.maybeGrants, (grants) => Policy.can(grants, "security:manage")))
 	return navGroups(
 		{
 			cloudSecurity: flag("cloudSecurity") && canReadSecurity,
-			productAnalytics: flag("productAnalytics"),
 			securityAudit: flag("securityAudit") && canReadSecurity,
 		},
 		audience,
@@ -160,11 +160,9 @@ const subList = (
 								sidebarMenuBadge(
 									h,
 									[
-										typography(
-											h,
-											{ size: "xs", mono: true, numeric: true, tone: "error" },
-											[String(count)],
-										),
+										typography(h, { size: "xs", numeric: true, tone: "error" }, [
+											String(count),
+										]),
 									],
 									"top-1/2 -translate-y-1/2",
 								),

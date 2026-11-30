@@ -2,7 +2,9 @@ import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import { StatusPageSlugTakenError } from "@maple/domain/http"
 import { StatusPagePreviewParams, type V2UptimeMonitor } from "@maple/domain/http/v2"
-import { Option, Result, Schema, Array as Arr } from "effect"
+import { Effect, Option, Result, Schema, Array as Arr } from "effect"
+import { AsyncData } from "foldkit"
+import { statusPageOrgKey } from "@maple/domain/status-page"
 import {
 	attr,
 	expect as expectView,
@@ -38,6 +40,7 @@ const ENGINEER = Policy.grantsOf(["org:engineer"])
 const MEMBER = Policy.grantsOf(["org:member"])
 
 const orgId = Schema.decodeSync(OrgId)(ORG)
+const KEY = await Effect.runPromise(statusPageOrgKey(ORG))
 const context: PageContext = { orgId, pinnedNamespace: null, timeZone: "UTC" }
 const builderUpdate = (model: Model, message: Message) => update(model, message, context)
 const view = withViewInputs(builderView, { context })()
@@ -148,6 +151,23 @@ describe("status page builder", () => {
 			given(typed),
 			expectView(role("textbox", { name: "Name" })).toHaveValue("Acme"),
 			expectView(role("textbox", { name: "Address" })).toHaveValue("status"),
+		)
+	})
+
+	test("the address hint waits for the org key, then shows the page's own address", () => {
+		const step = (model: Model, message: Message) => builderUpdate(model, message).model
+		const pending = step(withMonitors([httpMonitor()]), Message.ChangedSlug({ value: "acme-status" }))
+		expect(Option.isNone(pending.orgKey)).toBe(true)
+		scene(
+			{ update: builderUpdate, view },
+			given(pending),
+			expectView(role("textbox", { name: "Address" })).toHaveValue("acme-status"),
+			expectView(text(/\/s\//u)).not.toExist(),
+		)
+		scene(
+			{ update: builderUpdate, view },
+			given(step(pending, Message.ComputedOrgKey({ orgKey: KEY }))),
+			expectView(text(new RegExp(`/s/${KEY}/acme-status`, "u"))).toExist(),
 		)
 	})
 
@@ -276,7 +296,10 @@ describe("status page builder", () => {
 		const monitor = httpMonitor({ id: monitorId(8), name: "api.acme.com" })
 		const answered = builderUpdate(
 			creating.model,
-			Message.CompletedCreateMonitor({ result: Result.succeed(monitor) }),
+			Message.CompletedCreateMonitor({
+				session: creating.model.addSession,
+				result: Result.succeed(monitor),
+			}),
 		)
 		expect(answered.model.rows.at(-1)?.form).toMatchObject({
 			name: "api.acme.com",
@@ -286,6 +309,52 @@ describe("status page builder", () => {
 		expect(answered.commands).toContainEqual(
 			expect.objectContaining({ name: "TrackStatusPageMonitorCreated", args: { kind: "http" } }),
 		)
+	})
+
+	test("Escape while a monitor is being created keeps the sheet, so a second create cannot start", () => {
+		const opened = Arr.reduce(
+			[
+				Message.ClickedAddComponents(),
+				addPicker(PickerMessage.ClickedOpenUrl()),
+				addPicker(PickerMessage.ChangedUrl({ value: "api.acme.com" })),
+				addPicker(PickerMessage.SubmittedUrl()),
+			],
+			withMonitors([httpMonitor()]),
+			(current, message) => builderUpdate(current, message).model,
+		)
+		const escaped = builderUpdate(
+			opened,
+			Message.GotAddSheetMessage({ message: Dialog.Message.PressedEscape() }),
+		).model
+		expect(escaped.addSheet.isOpen).toBe(true)
+		expect(escaped.addPicker.isCreatingMonitor).toBe(true)
+	})
+
+	test("a monitor created for an earlier sheet joins the monitors but adds no rows to the sheet open now", () => {
+		const first = builderUpdate(withMonitors([httpMonitor()]), Message.ClickedAddComponents()).model
+		const closed = builderUpdate(
+			first,
+			Message.GotAddSheetMessage({ message: Dialog.Message.PressedEscape() }),
+		).model
+		const reopened = builderUpdate(closed, Message.ClickedAddComponents()).model
+		const monitor = httpMonitor({ id: monitorId(8), name: "api.acme.com" })
+		const late = builderUpdate(
+			reopened,
+			Message.CompletedCreateMonitor({ session: first.addSession, result: Result.succeed(monitor) }),
+		)
+		expect(late.model.addSheet.isOpen).toBe(true)
+		expect(late.model.rows).toEqual(reopened.rows)
+		expect(late.model.addPicker).toEqual(reopened.addPicker)
+		const ids = Arr.map(
+			AsyncData.getOrElse(late.model.monitors.data, () => []),
+			(m) => m.id,
+		)
+		expect(ids).toContain(monitor.id)
+		const dismissed = builderUpdate(
+			closed,
+			Message.CompletedCreateMonitor({ session: first.addSession, result: Result.succeed(monitor) }),
+		).model
+		expect(dismissed.rows).toEqual(closed.rows)
 	})
 
 	test("a URL the uptime form would refuse is refused here, without a create", () => {
@@ -403,6 +472,7 @@ describe("status page builder", () => {
 		const failed = builderUpdate(
 			opened,
 			Message.CompletedCreateMonitor({
+				session: opened.addSession,
 				result: Result.fail(
 					toLoadFailure(new Error("This organization's plan doesn't include uptime monitors.")),
 				),
@@ -615,7 +685,7 @@ describe("status page builder", () => {
 		scene(
 			{ update: builderUpdate, view },
 			given(withMonitors([httpMonitor()], false)),
-			expectView(text("Only org admins and engineers can create status pages")).toExist(),
+			expectView(text("Your role can't create status pages")).toExist(),
 			expectView(role("button", { name: "Publish page" })).not.toExist(),
 		)
 	})
@@ -687,7 +757,7 @@ describe("status page setup method", () => {
 		scene(
 			{ update: builderUpdate, view },
 			given(withMonitors([httpMonitor()], false, null)),
-			expectView(text("Only org admins and engineers can create status pages")).toExist(),
+			expectView(text("Your role can't create status pages")).toExist(),
 			expectView(role("link", { name: "Get the prompt" })).not.toExist(),
 		)
 	})

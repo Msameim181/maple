@@ -58,9 +58,9 @@ const connectionRow = (h: H, connection: V2McpConnection, inputs: Inputs): Html 
 		button(
 			h,
 			{
-				variant: "ghost",
+				variant: "destructive-ghost",
 				size: "sm",
-				className: "shrink-0 text-destructive",
+				className: "shrink-0",
 				attributes: [h.OnClick(Message.ClickedRevoke({ connectionId: connection.id }))],
 			},
 			["Revoke"],
@@ -88,7 +88,7 @@ export const connectedClientsSection = (h: H, model: Model, inputs: Inputs): Htm
 			id: "mcp-clients-heading",
 			title: "Connected clients",
 			description: [
-				Policy.has(inputs.grants, "mcp_connections:view_all")
+				Policy.can(inputs.grants, "mcp_connections:view_all")
 					? "Clients that members approved with OAuth. Revoking one signs it out right away."
 					: "Clients you approved with OAuth. Revoking signs the client out right away.",
 			],

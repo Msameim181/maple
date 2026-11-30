@@ -6,8 +6,9 @@ import { BucketSeconds } from "./query-engine"
 import { SessionAuthorization } from "./current-tenant"
 import { HttpTaggedError } from "./error-policy"
 import { warehouseReadHttpErrors } from "./warehouse"
-import { AnalystAccess } from "./analyst-access"
+import { EndpointAccess, requires } from "./endpoint-access"
 import { AuditedRead } from "./audit-log"
+import { AiEvaluationFilter, LlmEvalsDisabledError } from "./ai-evaluations"
 
 // Backed by the `maple_ai.*` span attributes the ingest gateway stamps at
 // decode time; a session is resolved at trace granularity by
@@ -107,6 +108,8 @@ export class ListAiSessionsRequest extends Schema.Class<ListAiSessionsRequest>("
 	llmCallsMax: Schema.optional(CountBound),
 	toolCallsMin: Schema.optional(CountBound),
 	toolCallsMax: Schema.optional(CountBound),
+	/** Only sessions scored this verdict by this evaluator; refused outside the `llmEvals` rollout. */
+	evaluation: Schema.optional(AiEvaluationFilter),
 	sortBy: Schema.optional(AiSessionSortKey),
 	sortDir: Schema.optional(AiSessionSortDir),
 }) {}
@@ -1020,7 +1023,7 @@ export class AiSessionsInternalApiGroup extends HttpApiGroup.make("aiSessionsInt
 		HttpApiEndpoint.post("list", "/list", {
 			payload: ListAiSessionsRequest,
 			success: ListAiSessionsResponse,
-			error: warehouseReadHttpErrors,
+			error: [...warehouseReadHttpErrors, LlmEvalsDisabledError],
 		}),
 	)
 	.add(
@@ -1103,6 +1106,6 @@ export class AiSessionsInternalApiGroup extends HttpApiGroup.make("aiSessionsInt
 	.prefix("/internal/ai-sessions")
 	.middleware(SessionAuthorization)
 	// Every endpoint here only reads, so an analyst may call it.
-	.annotate(AnalystAccess, "read")
+	.annotate(EndpointAccess, requires("telemetry:read"))
 	// Transcripts and tool calls are customer telemetry, so each read is audited.
 	.annotate(AuditedRead, "telemetry.read") {}

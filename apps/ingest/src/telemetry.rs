@@ -14,8 +14,11 @@ use crate::otel::{
     encode_rows_internal_span, export_client_span, record_stage_error, wal_commit_internal_span,
 };
 use crate::outbound;
+use crate::retention::{RetentionSignal, MAX_RETENTION_DAYS};
 use crate::row_budget::{self, json_len, RowEstimate, RowPiece, RowPlan};
-use crate::wal_store::{ClaimRelease, OrphanedSegment, OwnerClaim, WalSegmentStore};
+use crate::wal_store::{
+    ClaimRelease, OrphanedSegment, OwnerClaim, PutSegmentError, SegmentFence, WalSegmentStore,
+};
 use bytes::Bytes;
 use chrono::Utc;
 use crc32fast::Hasher as Crc32;
@@ -570,6 +573,20 @@ impl TelemetrySignal {
             Self::Profiles => "profiles",
         }
     }
+
+    /// The retention policy its rows are kept under. The audit trail has none:
+    /// its table is not one a policy reaches, and its rows carry no stamp.
+    pub const fn retention_signal(self) -> Option<RetentionSignal> {
+        match self {
+            Self::Traces => Some(RetentionSignal::Traces),
+            Self::Logs => Some(RetentionSignal::Logs),
+            Self::Metrics => Some(RetentionSignal::Metrics),
+            Self::SessionReplays | Self::SessionEvents => Some(RetentionSignal::Sessions),
+            Self::ProductEvents => Some(RetentionSignal::Events),
+            Self::Profiles => Some(RetentionSignal::Profiles),
+            Self::AuditTrail => None,
+        }
+    }
 }
 
 /// Datasource (ClickHouse/Tinybird table) names the OTLP→NDJSON encoders write
@@ -918,6 +935,58 @@ impl AcceptStats {
     }
 }
 
+/// The resource attribute naming the source a batch came from, set by the gateway.
+pub const SOURCE_ID_ATTRIBUTE: &str = "maple_source_id";
+
+/// What each resource's rows are stamped with: the period of the source the gateway
+/// attributed the resource to, by the `maple_source_id` it set there.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceStamps<'a> {
+    /// The period of the request's own source: its key's, or its org's default.
+    own: u16,
+    /// The `maple_source_id` and period of each source a resource may name instead.
+    named: &'a [(String, u16)],
+}
+
+impl<'a> SourceStamps<'a> {
+    pub const fn new(own: u16, named: &'a [(String, u16)]) -> Self {
+        Self { own, named }
+    }
+
+    /// Every resource stored for `own`.
+    pub const fn uniform(own: u16) -> Self {
+        Self { own, named: &[] }
+    }
+
+    /// The period `resource`'s rows are stored for.
+    pub fn of(&self, resource: Option<&Resource>) -> u16 {
+        // Only a request naming several sources reads the attribute.
+        if self.is_uniform() {
+            return self.own;
+        }
+        let named = resource
+            .and_then(|resource| {
+                resource
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.key == SOURCE_ID_ATTRIBUTE)
+            })
+            .and_then(|attribute| attribute.value.as_ref())
+            .and_then(|value| match value.value.as_ref() {
+                Some(any_value::Value::StringValue(id)) => Some(id.as_str()),
+                _ => None,
+            });
+        named
+            .and_then(|id| self.named.iter().find(|(source, _)| source == id))
+            .map_or(self.own, |(_, stamp)| *stamp)
+    }
+
+    /// Whether every resource is stored for the same period.
+    pub fn is_uniform(&self) -> bool {
+        self.named.iter().all(|(_, stamp)| *stamp == self.own)
+    }
+}
+
 /// A decoded request, with what its rows are built with.
 #[derive(Clone, Copy, Debug)]
 pub enum RowSource<'a> {
@@ -931,16 +1000,35 @@ pub enum RowSource<'a> {
 }
 
 impl RowSource<'_> {
-    /// The request's rows, in pieces of about `piece_bytes` each.
+    /// The request's rows, in pieces of about `piece_bytes` each, every row stored
+    /// for the signal's default period.
     pub fn plan(&self, org_id: &str, piece_bytes: u64) -> RowPlan {
+        let stamps = SourceStamps::uniform(self.retention_signal().default_stamp());
+        self.plan_stamped(org_id, piece_bytes, stamps)
+    }
+
+    /// `plan`, each resource's rows stored for the period `stamps` gives its source.
+    /// A piece holds rows of one period, so its frames do.
+    pub fn plan_stamped(&self, org_id: &str, piece_bytes: u64, stamps: SourceStamps<'_>) -> RowPlan {
         match *self {
             Self::Traces {
                 request,
                 policy,
                 mappings,
-            } => row_budget::trace_plan(org_id, request, policy, mappings, piece_bytes),
-            Self::Logs(request) => row_budget::log_plan(org_id, request, piece_bytes),
-            Self::Metrics(request) => row_budget::metric_plan(org_id, request, piece_bytes),
+            } => row_budget::trace_plan(org_id, request, policy, mappings, piece_bytes, stamps),
+            Self::Logs(request) => row_budget::log_plan(org_id, request, piece_bytes, stamps),
+            Self::Metrics(request) => {
+                row_budget::metric_plan(org_id, request, piece_bytes, stamps)
+            }
+        }
+    }
+
+    /// The retention policy the request's rows are kept under.
+    pub const fn retention_signal(&self) -> RetentionSignal {
+        match self {
+            Self::Traces { .. } => RetentionSignal::Traces,
+            Self::Logs(_) => RetentionSignal::Logs,
+            Self::Metrics(_) => RetentionSignal::Metrics,
         }
     }
 
@@ -1027,6 +1115,9 @@ struct QueuedFrame {
     signal: TelemetrySignal,
     destination: ExportDestination,
     datasource: String,
+    /// The `retention_days` every row in the frame carries, so an export batch holds
+    /// one. In-memory only: replay reads it back from the frame's first row.
+    retention_days: Option<u16>,
     row_count: usize,
     /// Shared with the WAL append that wrote it, so the rows are held once.
     payload: Bytes,
@@ -1050,6 +1141,8 @@ struct EncodedFrame {
     signal: TelemetrySignal,
     destination: ExportDestination,
     datasource: String,
+    /// What every row in `payload` is stamped with; `None` for unstamped rows.
+    retention_days: Option<u16>,
     row_count: usize,
     payload: Bytes,
 }
@@ -1491,7 +1584,8 @@ impl TelemetryPipeline {
     /// Accept pre-serialized NDJSON rows for an arbitrary datasource. Used by
     /// the session-replay ingest path, whose rows are built directly by the
     /// gateway (not derived from OTLP). Routes by org so a session's metadata
-    /// and chunk-index rows land on the same shard in order.
+    /// and chunk-index rows land on the same shard in order. `retention_days` is
+    /// what the caller stamped on every row, `None` for rows that carry no stamp.
     #[hotpath::measure]
     pub async fn accept_rows_to(
         &self,
@@ -1500,12 +1594,17 @@ impl TelemetryPipeline {
         rows: Vec<Vec<u8>>,
         signal: TelemetrySignal,
         destination: ExportDestination,
+        retention_days: Option<u16>,
     ) -> Result<AcceptStats, PipelineError> {
         let stats = AcceptStats {
             rows: rows.len(),
             dropped: 0,
         };
-        let frames = rows_to_frames(org_id, hash64(org_id), signal, datasource, &rows);
+        let stamp = FrameStamp {
+            signal,
+            retention_days,
+        };
+        let frames = rows_to_frames(org_id, hash64(org_id), stamp, datasource, &rows);
         // The rows are copied into the frame payload above; free them before the
         // WAL append rather than holding both across the await.
         drop(rows);
@@ -1516,6 +1615,7 @@ impl TelemetryPipeline {
     /// Accept pre-serialized NDJSON rows too many for one export batch: each of
     /// `batches` is a frame, and they commit through one `commit_frames` call like
     /// the frames of an OTLP request, with the same outcome when one is refused.
+    /// `retention_days` is what the caller stamped on every row.
     #[hotpath::measure]
     pub async fn accept_row_batches_to(
         &self,
@@ -1524,15 +1624,20 @@ impl TelemetryPipeline {
         batches: Vec<Vec<Vec<u8>>>,
         signal: TelemetrySignal,
         destination: ExportDestination,
+        retention_days: Option<u16>,
     ) -> Result<AcceptStats, RowBatchesError> {
         let routing_key = hash64(org_id);
+        let stamp = FrameStamp {
+            signal,
+            retention_days,
+        };
         let mut frames = Vec::with_capacity(batches.len());
         // Each batch is freed once its frame holds a copy, not held across the commit.
         for rows in batches {
             frames.extend(rows_to_frames(
                 org_id,
                 routing_key,
-                signal,
+                stamp,
                 datasource.to_owned(),
                 &rows,
             ));
@@ -2075,6 +2180,7 @@ fn queued_delivery(
             signal: frame.signal,
             destination: frame.destination,
             datasource: frame.datasource,
+            retention_days: frame.retention_days,
             row_count: frame.row_count,
             payload: frame.payload,
             source_span,
@@ -2697,6 +2803,11 @@ impl ShardedWal {
         let Some(store) = self.store.get() else {
             return 0;
         };
+        // Before the listing, so a segment it uploads is deleted when it exports.
+        store.begin_shutdown_flush();
+        if store.lift_fence_for_shutdown().await != SegmentFence::Live {
+            warn!("This WAL owner is fenced or claimed; its unexported tail stays local-only");
+        }
         self.flush_segments_to(store).await
     }
 
@@ -2716,6 +2827,13 @@ impl ShardedWal {
                     Ok(()) => {
                         shipped += len;
                         metrics::wal_segment_shipped(lane.shard, lane.destination.as_str(), len);
+                        // Exported while the PUT was in flight: the shipper's delete may
+                        // have run before the object landed, so drop it here too.
+                        if lane.is_exported(seq) {
+                            if let Err(error) = store.delete_segment(&lane.lane_key, seq).await {
+                                report_ship_failure(lane, seq, &error);
+                            }
+                        }
                     }
                     Err(error) => {
                         warn!(
@@ -2796,6 +2914,7 @@ impl ShardedWal {
                     signal: frame.signal,
                     destination: frame.destination,
                     datasource: frame.datasource,
+                    retention_days: replayed_stamp(frame.signal, &frame.payload),
                     row_count: frame.row_count,
                     payload: Bytes::from(frame.payload),
                 };
@@ -2869,6 +2988,10 @@ impl ShardedWal {
                   context to be readable"
     )]
     async fn recover_orphans(&self, cfg: &TinybirdConfig, store: &WalSegmentStore) {
+        // Uploads wait for a confirmed heartbeat; without one recovery re-ships nothing.
+        if let Err(error) = store.heartbeat().await {
+            warn!(error = %error, "Failed the first WAL owner heartbeat before recovery");
+        }
         let now = Utc::now();
         let owners = match store.stale_owners(now).await {
             Ok(owners) => owners,
@@ -3034,6 +3157,7 @@ impl ShardedWal {
                 signal: frame.signal,
                 destination: frame.destination,
                 datasource: frame.datasource,
+                retention_days: replayed_stamp(frame.signal, &frame.payload),
                 row_count: frame.row_count,
                 payload: Bytes::from(frame.payload),
             };
@@ -3232,6 +3356,7 @@ impl WalLaneBench {
             signal: TelemetrySignal::Logs,
             destination: ExportDestination::Tinybird,
             datasource: "logs".to_owned(),
+            retention_days: None,
             row_count: 1,
             payload: Bytes::from(payload),
         })?;
@@ -3254,10 +3379,65 @@ async fn run_owner_heartbeat(store: Arc<WalSegmentStore>, interval: Duration) {
     }
 }
 
+/// What one export pass did with its batch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExportPass {
+    Done,
+    /// Stopped before advancing the cursor; the batch is sent again.
+    Fenced,
+}
+
+/// How often a held export rechecks whether the owner's heartbeat landed.
+const UPLOAD_FENCE_RECHECK: Duration = Duration::from_secs(1);
+
+/// Resolves once the owner is fenced and one of `segments` was uploaded. A
+/// segment can be uploaded mid-export, so a fence alone is checked again later.
+async fn until_uploads_fenced(
+    store: &WalSegmentStore,
+    lane_key: &str,
+    segments: impl Fn() -> Vec<u64>,
+) {
+    loop {
+        store.until_fenced().await;
+        if segments()
+            .iter()
+            .any(|seq| store.segment_fence(lane_key, *seq) != SegmentFence::Live)
+        {
+            return;
+        }
+        sleep(UPLOAD_FENCE_RECHECK).await;
+    }
+}
+
+/// Uploads tried for one sealed segment before it is left local-only.
+const SEGMENT_SHIP_ATTEMPTS: u32 = 3;
+
+/// Wait between two upload attempts of one segment.
+const SEGMENT_SHIP_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// A sealed segment the shipper still owes an upload: waiting out the ship
+/// grace, or waiting to retry a failed attempt.
+struct PendingShip {
+    lane: usize,
+    seq: u64,
+    due: tokio::time::Instant,
+    /// Uploads already tried. Past zero the object may exist in the bucket.
+    attempts: u32,
+}
+
+async fn sleep_until_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Ship and retire segments for one shipper's share of the lanes.
 ///
-/// Events arrive in the order their lane produced them, so an `Exported` for a
-/// segment always follows the `Sealed` that uploaded it.
+/// A sealed segment waits `ship_grace` before its upload, and one that exports
+/// meanwhile is never uploaded: the bucket holds what the exporter is behind
+/// on, not the traffic. Events arrive in the order their lane produced them,
+/// so an `Exported` for a segment always follows the `Sealed` that queued it.
 fn run_segment_shipper(
     lanes: Vec<Arc<WalLane>>,
     store: Arc<WalSegmentStore>,
@@ -3269,23 +3449,97 @@ fn run_segment_shipper(
         .iter()
         .map(|lane| lane.active_seq.load(Ordering::Acquire))
         .collect();
+    let grace = store.ship_grace();
     async move {
-        while let Some(event) = receiver.recv().await {
-            let (SegmentEvent::Sealed { lane, seq } | SegmentEvent::Exported { lane, seq }) = event;
-            let (Some(lane_ref), Some(next)) = (lanes.get(lane), next_sealed.get_mut(lane)) else {
-                continue;
-            };
-            match event {
-                SegmentEvent::Sealed { .. } => {
-                    let from = (*next).min(seq);
-                    *next = (*next).max(seq.saturating_add(1));
-                    for sealed in from..=seq {
-                        ship_sealed_segment(lane_ref, &store, sealed).await;
+        let mut pending: Vec<PendingShip> = Vec::new();
+        loop {
+            let next_due = pending.iter().map(|ship| ship.due).min();
+            // Unbiased, so slow deletes cannot starve due uploads, nor uploads the events.
+            tokio::select! {
+                event = receiver.recv() => {
+                    let Some(event) = event else {
+                        return;
+                    };
+                    let (SegmentEvent::Sealed { lane, seq } | SegmentEvent::Exported { lane, seq }) =
+                        event;
+                    let (Some(lane_ref), Some(next)) = (lanes.get(lane), next_sealed.get_mut(lane))
+                    else {
+                        continue;
+                    };
+                    match event {
+                        SegmentEvent::Sealed { .. } => {
+                            let from = (*next).min(seq);
+                            *next = (*next).max(seq.saturating_add(1));
+                            let due = tokio::time::Instant::now() + grace;
+                            for sealed in from..=seq {
+                                // The store is not keeping up; this one stays local-only.
+                                if pending.len() >= SEGMENT_SHIPPER_QUEUE {
+                                    metrics::wal_ship_dropped(
+                                        lane_ref.shard,
+                                        lane_ref.destination.as_str(),
+                                    );
+                                    continue;
+                                }
+                                pending.push(PendingShip { lane, seq: sealed, due, attempts: 0 });
+                            }
+                        }
+                        SegmentEvent::Exported { .. } => {
+                            let waiting = pending
+                                .iter()
+                                .position(|ship| ship.lane == lane && ship.seq == seq)
+                                .map(|index| pending.swap_remove(index));
+                            // Never uploaded, so the bucket holds nothing to delete, unless
+                            // the shutdown flush uploaded it outside the shipper.
+                            if waiting.is_some_and(|ship| ship.attempts == 0)
+                                && !store.shutdown_flush_started()
+                            {
+                                metrics::wal_ship_skipped(
+                                    lane_ref.shard,
+                                    lane_ref.destination.as_str(),
+                                );
+                            } else if let Err(error) =
+                                store.delete_segment(&lane_ref.lane_key, seq).await
+                            {
+                                report_ship_failure(lane_ref, seq, &error);
+                            }
+                        }
                     }
                 }
-                SegmentEvent::Exported { .. } => {
-                    if let Err(error) = store.delete_segment(&lane_ref.lane_key, seq).await {
-                        report_ship_failure(lane_ref, seq, &error);
+                () = sleep_until_due(next_due) => {
+                    let Some(index) = pending.iter().position(|ship| Some(ship.due) == next_due)
+                    else {
+                        continue;
+                    };
+                    let ship = pending.swap_remove(index);
+                    let Some(lane_ref) = lanes.get(ship.lane) else {
+                        continue;
+                    };
+                    let attempts = match ship_sealed_segment(lane_ref, &store, ship.seq).await {
+                        ShipOutcome::Done => continue,
+                        // Nothing was sent, so no attempt is spent. Exporting the segment ends the wait.
+                        ShipOutcome::Fenced => {
+                            pending.push(PendingShip {
+                                due: tokio::time::Instant::now() + UPLOAD_FENCE_RECHECK,
+                                ..ship
+                            });
+                            continue;
+                        }
+                        ShipOutcome::Failed => ship.attempts + 1,
+                    };
+                    if attempts < SEGMENT_SHIP_ATTEMPTS {
+                        pending.push(PendingShip {
+                            due: tokio::time::Instant::now() + SEGMENT_SHIP_RETRY_DELAY,
+                            attempts,
+                            ..ship
+                        });
+                    } else {
+                        warn!(
+                            shard = lane_ref.shard,
+                            destination = lane_ref.destination.as_str(),
+                            segment = ship.seq,
+                            attempts,
+                            "Leaving a WAL segment local-only after its uploads failed"
+                        );
                     }
                 }
             }
@@ -3293,20 +3547,44 @@ fn run_segment_shipper(
     }
 }
 
-async fn ship_sealed_segment(lane: &WalLane, store: &WalSegmentStore, seq: u64) {
-    // A healthy pipeline exports a segment well before its upload comes up, and
-    // a segment already in the warehouse needs no backup, which keeps this tier cheap.
+#[derive(Debug, Eq, PartialEq)]
+enum ShipOutcome {
+    /// Uploaded, or no longer owed (exported, gone, or ceded to a claimer).
+    Done,
+    /// Refused before any request while this owner cannot prove it is alive.
+    Fenced,
+    /// The PUT failed and is worth another attempt.
+    Failed,
+}
+
+/// Upload one sealed segment, unless it exported first.
+async fn ship_sealed_segment(lane: &WalLane, store: &WalSegmentStore, seq: u64) -> ShipOutcome {
+    // Only reached when the segment's `Exported` event was dropped or is still queued.
     if lane.is_exported(seq) {
         metrics::wal_ship_skipped(lane.shard, lane.destination.as_str());
-        return;
+        return ShipOutcome::Done;
+    }
+    // Checked before reading the segment, so a long fence does not re-read it every second.
+    match store.upload_fence() {
+        SegmentFence::Live => {}
+        SegmentFence::Hold => return ShipOutcome::Fenced,
+        SegmentFence::Claimed => return ShipOutcome::Done,
     }
     let Some(bytes) = lane.read_segment(seq) else {
-        return;
+        return ShipOutcome::Done;
     };
     let len = bytes.len() as u64;
     match store.put_segment(&lane.lane_key, seq, bytes).await {
-        Ok(()) => metrics::wal_segment_shipped(lane.shard, lane.destination.as_str(), len),
-        Err(error) => report_ship_failure(lane, seq, &error),
+        Ok(()) => {
+            metrics::wal_segment_shipped(lane.shard, lane.destination.as_str(), len);
+            ShipOutcome::Done
+        }
+        Err(PutSegmentError::Fenced) => ShipOutcome::Fenced,
+        Err(PutSegmentError::Claimed) => ShipOutcome::Done,
+        Err(PutSegmentError::Store(error)) => {
+            report_ship_failure(lane, seq, &error);
+            ShipOutcome::Failed
+        }
     }
 }
 
@@ -3409,6 +3687,7 @@ fn replay_lane(lane: usize, lane_ref: &WalLane) -> Result<Vec<QueuedFrame>, Stri
                 signal: frame.signal,
                 destination: frame.destination,
                 datasource: frame.datasource,
+                retention_days: replayed_stamp(frame.signal, &frame.payload),
                 row_count: frame.row_count,
                 payload: Bytes::from(frame.payload),
                 // Replayed from disk after a restart: the originating trace is gone.
@@ -3780,6 +4059,24 @@ fn release_org_queue_bytes(
     }
 }
 
+/// One batch's state across fenced passes: frames already acknowledged or
+/// shed, and the shed totals its span reports.
+struct BatchProgress {
+    acked: Vec<bool>,
+    shed_frames: usize,
+    shed_rows: usize,
+}
+
+impl From<Vec<bool>> for BatchProgress {
+    fn from(acked: Vec<bool>) -> Self {
+        Self {
+            acked,
+            shed_frames: 0,
+            shed_rows: 0,
+        }
+    }
+}
+
 struct ExportWorker {
     /// This worker's lane (`lane_index(shard, destination)`). Drives one channel,
     /// one WAL file, and exactly one destination.
@@ -3852,7 +4149,17 @@ impl ExportWorker {
                 span.add_link(link);
             }
             let span_handle = span.clone();
-            if let Err(error) = self.export_and_mark(frames).instrument(span).await {
+            let exported = async {
+                // Frames a post already acknowledged; a fenced pass resumes without them.
+                let mut progress = BatchProgress::from(vec![false; frames.len()]);
+                loop {
+                    // Fenced mid-export: wait out the fence and send the rest again.
+                    if self.export_and_mark(&frames, &mut progress).await? == ExportPass::Done {
+                        return Ok::<(), String>(());
+                    }
+                }
+            };
+            if let Err(error) = exported.instrument(span).await {
                 // The WAL cursor did not advance and the batch is gone from memory:
                 // it is exported again only if a restart replays the lane before a
                 // later batch moves the cursor past it. A destination drop is Ok.
@@ -3870,9 +4177,18 @@ impl ExportWorker {
                   cursor — splitting it would thread the frame slice and the shed counters \
                   through helpers that have no meaning apart from it"
     )]
-    async fn export_and_mark(&self, frames: Vec<QueuedFrame>) -> Result<(), String> {
+    async fn export_and_mark(
+        &self,
+        frames: &[QueuedFrame],
+        progress: &mut BatchProgress,
+    ) -> Result<ExportPass, String> {
+        let BatchProgress {
+            acked,
+            shed_frames: batch_shed_frames,
+            shed_rows: batch_shed_rows,
+        } = progress;
         if frames.is_empty() {
-            return Ok(());
+            return Ok(ExportPass::Done);
         }
         // A lane only ever carries one destination, so the cursor (a single
         // offset per lane) tracks a single export stream. This invariant is what
@@ -3884,6 +4200,7 @@ impl ExportWorker {
             "lane {} received a frame for the wrong destination",
             self.lane
         );
+        let (fence_watch, ceded) = self.wait_for_upload_fence(frames, acked).await;
         // Oldest frame first: one sample per batch rather than per frame, and the
         // oldest is the number that says how far behind this lane is.
         let now = Instant::now();
@@ -3898,22 +4215,31 @@ impl ExportWorker {
         // Shed, not drop-and-forget: a shed frame still advances the cursor and
         // releases its org bytes below, because leaving it in the WAL would keep
         // the very backlog this is cutting.
-        // An audit event is a record, not a reading that ages out: a late one is still
-        // evidence, and its volume is bounded per org at the accept path.
-        let is_stale = |frame: &QueuedFrame| {
-            !max_age.is_zero()
-                && frame.signal != TelemetrySignal::AuditTrail
-                && now.duration_since(frame.enqueued_at) > max_age
-        };
+        let is_stale = |frame: &QueuedFrame| self.is_stale(frame, now);
         let mut shed_frames = 0usize;
         let mut shed_rows = 0usize;
 
-        let mut by_tinybird: BTreeMap<String, Vec<&QueuedFrame>> = BTreeMap::new();
-        let mut by_clickhouse: BTreeMap<(String, String), Vec<&QueuedFrame>> = BTreeMap::new();
-        for frame in &frames {
+        let mut by_tinybird: BTreeMap<(String, Option<u16>), Vec<(usize, &QueuedFrame)>> =
+            BTreeMap::new();
+        let mut by_clickhouse: BTreeMap<(String, String), Vec<(usize, &QueuedFrame)>> =
+            BTreeMap::new();
+        let mut ceded_frames = 0usize;
+        for (index, frame) in frames.iter().enumerate() {
+            if acked.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            // The claimer recovers these from the bucket; exporting them too is a duplicate.
+            if ceded.get(index).copied().unwrap_or(false) {
+                ceded_frames += 1;
+                continue;
+            }
             if is_stale(frame) {
                 shed_frames += 1;
                 shed_rows += frame.row_count;
+                // Counted once: a fenced pass that resumes must not shed or meter it again.
+                if let Some(done) = acked.get_mut(index) {
+                    *done = true;
+                }
                 metrics::queue_age_shed(
                     &frame.org_id,
                     frame.destination.as_str(),
@@ -3923,27 +4249,31 @@ impl ExportWorker {
                 continue;
             }
             match frame.destination {
-                // Tinybird groups by datasource alone; the workspace is the
-                // lane's property, not the frame's.
+                // Tinybird groups by datasource and stamp; the workspace is the lane's
+                // property, not the frame's. One stamp per batch keeps an insert to one
+                // partition per day: the Events API refuses a batch touching over 30.
                 ExportDestination::Tinybird => {
                     by_tinybird
-                        .entry(frame.datasource.clone())
+                        .entry((frame.datasource.clone(), frame.retention_days))
                         .or_default()
-                        .push(frame);
+                        .push((index, frame));
                 }
                 ExportDestination::ClickHouse => {
                     by_clickhouse
                         .entry((frame.org_id.clone(), frame.datasource.clone()))
                         .or_default()
-                        .push(frame);
+                        .push((index, frame));
                 }
             }
         }
 
         if shed_frames > 0 {
+            // The batch span carries the batch's total across fenced passes.
+            *batch_shed_frames += shed_frames;
+            *batch_shed_rows += shed_rows;
             let span = tracing::Span::current();
-            span.record("maple.ingest.shed_frames", shed_frames);
-            span.record("maple.ingest.shed_rows", shed_rows);
+            span.record("maple.ingest.shed_frames", *batch_shed_frames);
+            span.record("maple.ingest.shed_rows", *batch_shed_rows);
             warn!(
                 shard = self.shard,
                 lane = self.lane,
@@ -3955,26 +4285,96 @@ impl ExportWorker {
             );
         }
 
+        if ceded_frames > 0 {
+            warn!(
+                shard = self.shard,
+                lane = self.lane,
+                destination = self.destination.as_str(),
+                frames = ceded_frames,
+                "Leaving WAL frames to the task that claimed this owner"
+            );
+        }
+
         let start = Instant::now();
         let first_signal = frames[0].signal;
-        for (datasource, frames) in by_tinybird {
-            let (body, rows) = combine_frames(frames);
-            self.post_tinybird(&datasource, body, rows).await?;
-        }
-        for ((org_id, datasource), frames) in by_clickhouse {
-            let (body, rows) = combine_frames(frames);
-            let outcome = self
-                .post_clickhouse(&org_id, &datasource, body, rows)
-                .await?;
-            if outcome == ClickHouseExportOutcome::Dropped {
-                // Direct ClickHouse ingest is fail-closed to the chosen destination:
-                // after the retry budget, a ClickHouse-routed batch is metered and
-                // intentionally dropped rather than replayed forever or sent to Tinybird.
-                warn!(
-                    org_id,
-                    datasource, rows, "Advancing WAL cursor after terminal ClickHouse export drop"
-                );
+        // Frames left to send this pass; the fence only watches their segments.
+        let pending: Vec<(usize, u64)> = frames
+            .iter()
+            .enumerate()
+            .filter(|(index, frame)| {
+                !acked.get(*index).copied().unwrap_or(false)
+                    && !ceded.get(*index).copied().unwrap_or(false)
+                    && !is_stale(frame)
+            })
+            .map(|(index, frame)| (index, frame.segment))
+            .collect();
+        // Shared with the fence watch, so a group acknowledged mid-pass stops counting.
+        let acked = Mutex::new(acked);
+        let ack = |indices: Vec<usize>| {
+            let mut acked = acked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for index in indices {
+                if let Some(done) = acked.get_mut(index) {
+                    *done = true;
+                }
             }
+        };
+        let unacked_segments = || {
+            let acked = acked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending
+                .iter()
+                .filter(|(index, _)| !acked.get(*index).copied().unwrap_or(false))
+                .map(|(_, segment)| *segment)
+                .collect::<Vec<u64>>()
+        };
+        let posts = async {
+            for ((datasource, retention_days), group) in by_tinybird {
+                let (indices, frames): (Vec<usize>, Vec<&QueuedFrame>) = group.into_iter().unzip();
+                let (body, rows) = combine_frames(frames);
+                self.post_tinybird(&datasource, retention_days, body, rows)
+                    .await?;
+                ack(indices);
+            }
+            for ((org_id, datasource), group) in by_clickhouse {
+                let (indices, frames): (Vec<usize>, Vec<&QueuedFrame>) = group.into_iter().unzip();
+                let (body, rows) = combine_frames(frames);
+                let outcome = self
+                    .post_clickhouse(&org_id, &datasource, body, rows)
+                    .await?;
+                if outcome == ClickHouseExportOutcome::Dropped {
+                    // Direct ClickHouse ingest is fail-closed to the chosen destination:
+                    // after the retry budget, a ClickHouse-routed batch is metered and
+                    // intentionally dropped rather than replayed forever or sent to Tinybird.
+                    warn!(
+                        org_id,
+                        datasource,
+                        rows,
+                        "Advancing WAL cursor after terminal ClickHouse export drop"
+                    );
+                }
+                ack(indices);
+            }
+            Ok::<(), String>(())
+        };
+        match fence_watch {
+            // No export of uploaded frames may still be running once a peer can claim them.
+            Some((store, lane_key)) => {
+                tokio::select! {
+                    posted = posts => posted?,
+                    () = until_uploads_fenced(&store, &lane_key, unacked_segments) => {
+                        warn!(
+                            shard = self.shard,
+                            lane = self.lane,
+                            "Stopping a WAL export: this owner can no longer prove it is alive"
+                        );
+                        return Ok(ExportPass::Fenced);
+                    }
+                }
+            }
+            None => posts.await?,
         }
 
         // The batch drained a contiguous run of this lane, so the furthest
@@ -3999,7 +4399,7 @@ impl ExportWorker {
         // Released even when the cursor write failed: the frames leave memory
         // here either way, and holding their bytes would throttle the org on a
         // queue that no longer exists.
-        for frame in &frames {
+        for frame in frames {
             release_org_queue_bytes(&self.org_queue_bytes, &frame.org_id, frame.queued_bytes);
         }
         marked?;
@@ -4010,7 +4410,65 @@ impl ExportWorker {
             start.elapsed().as_secs_f64(),
             exported_bytes,
         );
-        Ok(())
+        Ok(ExportPass::Done)
+    }
+
+    /// Past the lane's max queue age a frame is shed, held or not.
+    /// An audit event is a record, not a reading that ages out: a late one is still
+    /// evidence, and its volume is bounded per org at the accept path.
+    fn is_stale(&self, frame: &QueuedFrame, now: Instant) -> bool {
+        let max_age = self.cfg.queue_max_age;
+        !max_age.is_zero()
+            && frame.signal != TelemetrySignal::AuditTrail
+            && now.duration_since(frame.enqueued_at) > max_age
+    }
+
+    /// Hold the batch while any frame is in a segment this owner uploaded and
+    /// cannot prove it is alive. A stale frame does not hold it (it is shed), nor
+    /// does an acknowledged one. Returns the store and lane key to watch during
+    /// the export, and per frame whether a claimer took it over.
+    async fn wait_for_upload_fence(
+        &self,
+        frames: &[QueuedFrame],
+        acked: &[bool],
+    ) -> (Option<(Arc<WalSegmentStore>, String)>, Vec<bool>) {
+        let (Some(store), Some(lane)) = (self.wal.store.get(), self.wal.lanes.get(self.lane))
+        else {
+            return (None, Vec::new());
+        };
+        let mut held = false;
+        loop {
+            let fences: Vec<SegmentFence> = frames
+                .iter()
+                .map(|frame| store.segment_fence(&lane.lane_key, frame.segment))
+                .collect();
+            let now = Instant::now();
+            let holding = fences
+                .iter()
+                .zip(frames)
+                .enumerate()
+                .any(|(index, (fence, frame))| {
+                    *fence == SegmentFence::Hold
+                        && !acked.get(index).copied().unwrap_or(false)
+                        && !self.is_stale(frame, now)
+                });
+            if !holding {
+                let ceded = fences
+                    .iter()
+                    .map(|fence| *fence == SegmentFence::Claimed)
+                    .collect();
+                return (Some((Arc::clone(store), lane.lane_key.clone())), ceded);
+            }
+            if !held {
+                held = true;
+                warn!(
+                    shard = self.shard,
+                    lane = self.lane,
+                    "Holding WAL frames this owner uploaded until a heartbeat lands"
+                );
+            }
+            sleep(UPLOAD_FENCE_RECHECK).await;
+        }
     }
 
     #[hotpath::measure]
@@ -4022,6 +4480,7 @@ impl ExportWorker {
     async fn post_tinybird(
         &self,
         datasource: &str,
+        retention_days: Option<u16>,
         body: Vec<u8>,
         rows: usize,
     ) -> Result<(), String> {
@@ -4080,6 +4539,9 @@ impl ExportWorker {
             span.record("db.system.name", "tinybird");
             span.record("db.operation.name", "INSERT");
             span.record("db.collection.name", datasource);
+            if let Some(retention_days) = retention_days {
+                span.record("maple.ingest.retention_days", retention_days);
+            }
             let span_handle = span.clone();
             let request = self
                 .http
@@ -4099,6 +4561,7 @@ impl ExportWorker {
                     metrics::tinybird_export_succeeded(
                         destination,
                         datasource,
+                        retention_days,
                         started.elapsed().as_secs_f64(),
                         rows as u64,
                     );
@@ -4120,6 +4583,7 @@ impl ExportWorker {
                     metrics::tinybird_export_dropped(
                         destination,
                         datasource,
+                        retention_days,
                         &status.to_string(),
                         rows as u64,
                     );
@@ -4169,6 +4633,7 @@ impl ExportWorker {
                 metrics::tinybird_export_dropped(
                     destination,
                     datasource,
+                    retention_days,
                     "retries_exhausted",
                     rows as u64,
                 );
@@ -4712,7 +5177,8 @@ impl RowKind {
 pub(crate) fn empty_row_len(kind: RowKind) -> u64 {
     static LENGTHS: LazyLock<[u64; 6]> = LazyLock::new(|| {
         let attrs = Map::new();
-        let context = RowContext::new(&attrs, "", None, &attrs, "");
+        // The longest stamp there is, so the estimate covers every period.
+        let context = RowContext::new(&attrs, "", None, &attrs, "", MAX_RETENTION_DAYS);
         let metric = opentelemetry_proto::tonic::metrics::v1::Metric::default();
         let point = || metric_row(&metric, &context, &PointParts::default());
         // A counter takes every byte, so measuring a row cannot fail.
@@ -4812,6 +5278,7 @@ impl RowBuffer {
         routing_key: u64,
         signal: TelemetrySignal,
         datasource: &str,
+        retention_days: u16,
     ) -> Option<EncodedFrame> {
         if self.rows == 0 {
             return None;
@@ -4828,6 +5295,7 @@ impl RowBuffer {
             signal,
             destination: ExportDestination::Tinybird,
             datasource: datasource.to_owned(),
+            retention_days: Some(retention_days),
             row_count: self.rows,
             payload: Bytes::from(payload),
         })
@@ -4868,6 +5336,8 @@ struct RowContext<'a> {
     scope_name: &'a str,
     scope_version: &'a str,
     scope_attrs: &'a Map<String, Value>,
+    /// The period the gateway resolved for the rows' source. Never the sender's.
+    retention_days: u16,
 }
 
 impl<'a> RowContext<'a> {
@@ -4877,6 +5347,7 @@ impl<'a> RowContext<'a> {
         scope: Option<&'a InstrumentationScope>,
         scope_attrs: &'a Map<String, Value>,
         scope_schema_url: &'a str,
+        retention_days: u16,
     ) -> Self {
         Self {
             service_name: resource_attrs
@@ -4889,6 +5360,7 @@ impl<'a> RowContext<'a> {
             scope_name: scope.map_or("", |scope| scope.name.as_str()),
             scope_version: scope.map_or("", |scope| scope.version.as_str()),
             scope_attrs,
+            retention_days,
         }
     }
 }
@@ -5037,6 +5509,7 @@ struct TraceRow<'a> {
     parent_span_id: String,
     resource_attributes: &'a Map<String, Value>,
     resource_schema_url: &'a str,
+    retention_days: u16,
     scope_attributes: &'a Map<String, Value>,
     scope_name: &'a str,
     scope_schema_url: &'a str,
@@ -5102,6 +5575,7 @@ fn trace_row<'a>(
         parent_span_id: bytes_hex(&span.parent_span_id),
         resource_attributes: context.resource_attrs,
         resource_schema_url: context.resource_schema_url,
+        retention_days: context.retention_days,
         scope_attributes: context.scope_attrs,
         scope_name: context.scope_name,
         scope_schema_url: context.scope_schema_url,
@@ -5160,6 +5634,7 @@ fn encode_traces(
                 scope,
                 &scope_attrs,
                 &scope_spans.schema_url,
+                piece.retention_days,
             );
 
             for span in spans {
@@ -5197,6 +5672,7 @@ fn encode_traces(
             routing_key,
             TelemetrySignal::Traces,
             &datasources.traces,
+            piece.retention_days,
         )
         .into_iter()
         .collect();
@@ -5211,6 +5687,7 @@ struct LogRow<'a> {
     log_attributes: Map<String, Value>,
     resource_attributes: &'a Map<String, Value>,
     resource_schema_url: &'a str,
+    retention_days: u16,
     scope_attributes: &'a Map<String, Value>,
     scope_name: &'a str,
     scope_schema_url: &'a str,
@@ -5223,13 +5700,52 @@ struct LogRow<'a> {
     trace_id: String,
 }
 
+/// A record's attributes, plus its OTLP `event_name` as `event.name`: the logs datasource has no
+/// column for it, and `ai_evaluations_mv` keys on it (`gen_ai.evaluation.result`). An emitter's own
+/// `event.name` attribute wins.
+fn log_attributes(log: &LogRecord) -> Map<String, Value> {
+    let mut attributes = attr_map(&log.attributes);
+    if !log.event_name.is_empty() && !attributes.contains_key(LOG_EVENT_NAME_ATTR) {
+        attributes.insert(
+            LOG_EVENT_NAME_ATTR.to_owned(),
+            Value::String(log.event_name.clone()),
+        );
+    }
+    attributes
+}
+
+const LOG_EVENT_NAME_ATTR: &str = "event.name";
+
+/// Moves a record's `event_name` into its attributes as `event.name`, where ingest rules read
+/// attributes. An emitter's own `event.name` attribute wins. The field is emptied either way, so
+/// `log_attributes` cannot restore a name a `remove` rule deleted.
+pub(crate) fn lift_log_event_name(record: &mut LogRecord) {
+    let event_name = std::mem::take(&mut record.event_name);
+    if event_name.is_empty()
+        || record
+            .attributes
+            .iter()
+            .any(|attribute| attribute.key == LOG_EVENT_NAME_ATTR)
+    {
+        return;
+    }
+    record.attributes.push(KeyValue {
+        key: LOG_EVENT_NAME_ATTR.to_owned(),
+        value: Some(AnyValue {
+            value: Some(any_value::Value::StringValue(event_name)),
+        }),
+        ..Default::default()
+    });
+}
+
 fn log_row<'a>(log: &'a LogRecord, context: &RowContext<'a>, trace_id: String) -> LogRow<'a> {
     LogRow {
         body: log.body.as_ref().map(any_value_text).unwrap_or_default(),
         flags: log.flags,
-        log_attributes: attr_map(&log.attributes),
+        log_attributes: log_attributes(log),
         resource_attributes: context.resource_attrs,
         resource_schema_url: context.resource_schema_url,
+        retention_days: context.retention_days,
         scope_attributes: context.scope_attrs,
         scope_name: context.scope_name,
         scope_schema_url: context.scope_schema_url,
@@ -5286,6 +5802,7 @@ fn encode_logs(
                 scope,
                 &scope_attrs,
                 &scope_logs.schema_url,
+                piece.retention_days,
             );
 
             for log in logs {
@@ -5304,6 +5821,7 @@ fn encode_logs(
             routing_key,
             TelemetrySignal::Logs,
             &datasources.logs,
+            piece.retention_days,
         )
         .into_iter()
         .collect();
@@ -5353,6 +5871,7 @@ struct MetricRow<'a> {
     positive_offset: Option<i32>,
     resource_attributes: &'a Map<String, Value>,
     resource_schema_url: &'a str,
+    retention_days: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     scale: Option<i32>,
     scope_attributes: &'a Map<String, Value>,
@@ -5411,6 +5930,7 @@ fn metric_row<'a>(
         positive_offset: None,
         resource_attributes: context.resource_attrs,
         resource_schema_url: context.resource_schema_url,
+        retention_days: context.retention_days,
         scale: None,
         scope_attributes: context.scope_attrs,
         scope_name: context.scope_name,
@@ -5543,6 +6063,7 @@ fn encode_metrics(
                 scope,
                 &scope_attrs,
                 &scope_metrics.schema_url,
+                piece.retention_days,
             );
 
             for metric in &scope_metrics.metrics {
@@ -5620,7 +6141,13 @@ fn encode_metrics(
     ]
     .into_iter()
     .filter_map(|(buffer, datasource)| {
-        buffer.into_frame(org_id, routing_key, TelemetrySignal::Metrics, datasource)
+        buffer.into_frame(
+            org_id,
+            routing_key,
+            TelemetrySignal::Metrics,
+            datasource,
+            piece.retention_days,
+        )
     })
     .collect();
     // Committed in datasource order, as the frames always were.
@@ -5678,17 +6205,32 @@ fn encode_exemplars(exemplars: &[Exemplar]) -> EncodedExemplars {
     }
 }
 
+/// The signal of a frame of pre-serialized rows and what its rows are stamped with.
+#[derive(Clone, Copy)]
+struct FrameStamp {
+    signal: TelemetrySignal,
+    retention_days: Option<u16>,
+}
+
 /// Pre-serialized rows as one frame, each row followed by a newline.
 fn rows_to_frames(
     org_id: &str,
     routing_key: u64,
-    signal: TelemetrySignal,
+    stamp: FrameStamp,
     datasource: String,
     rows: &[Vec<u8>],
 ) -> Vec<EncodedFrame> {
     if rows.is_empty() {
         return Vec::new();
     }
+    let FrameStamp {
+        signal,
+        retention_days,
+    } = stamp;
+    debug_assert!(
+        rows.iter().all(|row| row_stamp(row) == retention_days),
+        "a {datasource} row is not stamped with its frame's retention_days"
+    );
     let mut payload = Vec::with_capacity(rows.iter().map(Vec::len).sum::<usize>() + rows.len());
     for row in rows {
         payload.extend_from_slice(row);
@@ -5700,9 +6242,30 @@ fn rows_to_frames(
         signal,
         destination: ExportDestination::Tinybird,
         datasource,
+        retention_days,
         row_count: rows.len(),
         payload: Bytes::from(payload),
     }]
+}
+
+/// The top-level `retention_days` of one NDJSON row, the only part of it read.
+#[derive(serde::Deserialize)]
+struct StampedRow {
+    retention_days: Option<u16>,
+}
+
+fn row_stamp(row: &[u8]) -> Option<u16> {
+    serde_json::from_slice::<StampedRow>(row)
+        .ok()
+        .and_then(|row| row.retention_days)
+}
+
+/// The stamp of a frame read back from the WAL, whose head carries none: its first
+/// row's. Rows without one (written by an older build) take the signal's default.
+fn replayed_stamp(signal: TelemetrySignal, payload: &[u8]) -> Option<u16> {
+    let default = signal.retention_signal()?.default_stamp();
+    let first = payload.split(|byte| *byte == b'\n').next();
+    Some(first.and_then(row_stamp).unwrap_or(default))
 }
 
 /// Whether the encoder stores `span` under `policy`, for the row estimate.
@@ -6130,6 +6693,7 @@ mod tests {
             payload: Bytes::new(),
             source_span,
             enqueued_at: Instant::now(),
+            retention_days: None,
         }
     }
 
@@ -6524,6 +7088,7 @@ mod tests {
             datasource: "traces".to_owned(),
             row_count: 1,
             payload: Bytes::from_static(br#"{"a":1}"#),
+            retention_days: None,
         };
         let encoded = encode_wal_frame(&frame).unwrap();
         let path = std::env::temp_dir().join(format!("maple-wal-test-{}.wal", std::process::id()));
@@ -6821,6 +7386,64 @@ mod tests {
         assert_eq!(row["log_attributes"]["retryable"], "true");
         assert_eq!(row["trace_id"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(row["span_id"], "bbbbbbbbbbbbbbbb");
+        assert!(row["log_attributes"].get("event.name").is_none());
+    }
+
+    #[test]
+    fn log_event_name_lands_in_attributes_unless_the_emitter_set_one() {
+        let encode = |log: LogRecord| {
+            let request = ExportLogsServiceRequest {
+                resource_logs: vec![opentelemetry_proto::tonic::logs::v1::ResourceLogs {
+                    resource: Some(Resource {
+                        attributes: vec![string_kv("service.name", "worker")],
+                        dropped_attributes_count: 0,
+                        entity_refs: Vec::new(),
+                    }),
+                    scope_logs: vec![opentelemetry_proto::tonic::logs::v1::ScopeLogs {
+                        scope: None,
+                        log_records: vec![log],
+                        schema_url: String::new(),
+                    }],
+                    schema_url: String::new(),
+                }],
+            };
+            let (frames, _) = encode_logs(&test_cfg().datasources, "org_1", &request).unwrap();
+            frame_row(&frames[0])
+        };
+
+        let row = encode(LogRecord {
+            event_name: "gen_ai.evaluation.result".to_owned(),
+            attributes: vec![string_kv("gen_ai.evaluation.name", "Relevance")],
+            ..Default::default()
+        });
+        assert_eq!(row["log_attributes"]["event.name"], "gen_ai.evaluation.result");
+        assert_eq!(row["log_attributes"]["gen_ai.evaluation.name"], "Relevance");
+
+        let row = encode(LogRecord {
+            event_name: "from.field".to_owned(),
+            attributes: vec![string_kv("event.name", "from.attribute")],
+            ..Default::default()
+        });
+        assert_eq!(row["log_attributes"]["event.name"], "from.attribute");
+    }
+
+    #[test]
+    fn lifting_the_event_name_makes_it_an_attribute_rules_can_read() {
+        let mut record = LogRecord {
+            event_name: "gen_ai.evaluation.result".to_owned(),
+            ..Default::default()
+        };
+        lift_log_event_name(&mut record);
+        lift_log_event_name(&mut record);
+        let names: Vec<_> = record
+            .attributes
+            .iter()
+            .filter(|attribute| attribute.key == "event.name")
+            .collect();
+        assert_eq!(names.len(), 1);
+        // A `remove` rule deleting the attribute leaves no name for the row to restore.
+        record.attributes.clear();
+        assert!(!log_attributes(&record).contains_key("event.name"));
     }
 
     #[tokio::test]
@@ -6960,6 +7583,7 @@ mod tests {
                 vec![row],
                 TelemetrySignal::AuditTrail,
                 ExportDestination::Tinybird,
+                None,
             )
             .await
             .unwrap();
@@ -8304,6 +8928,7 @@ mod tests {
                 vec![row],
                 TelemetrySignal::AuditTrail,
                 ExportDestination::Tinybird,
+                None,
             )
             .await
             .unwrap();
@@ -8593,6 +9218,7 @@ mod tests {
             datasource: "traces".to_owned(),
             row_count: 1,
             payload: Bytes::from_static(br#"{"a":1}"#),
+            retention_days: None,
         };
         let ch_frame = EncodedFrame {
             routing_key: 0,
@@ -8602,6 +9228,7 @@ mod tests {
             datasource: "logs".to_owned(),
             row_count: 1,
             payload: Bytes::from_static(br#"{"b":2}"#),
+            retention_days: None,
         };
         let mut legacy = Vec::new();
         legacy.extend(encode_wal_frame(&tb_frame).unwrap());
@@ -8618,6 +9245,7 @@ mod tests {
                 datasource: "traces".to_owned(),
                 row_count: 1,
                 payload: Bytes::from_static(br#"{"c":3}"#),
+                retention_days: None,
             })
             .unwrap(),
         )
@@ -8830,8 +9458,12 @@ mod tests {
     //   "$.foo.bar"        -> "foo"     (only the top level)
     // ResourceAttributes uses `$.resource_attributes.maple_org_id` for OrgId,
     // which is already covered by the `resource_attributes` map.
+    //
+    // `retention_days` is the gateway's stamp (`$.retention_days` -> RetentionDays),
+    // on every raw table a retention policy reaches.
     mod schema_contract {
         pub(super) const LOGS: &[&str] = &[
+            "retention_days",
             "timestamp",
             "trace_id",
             "span_id",
@@ -8850,6 +9482,7 @@ mod tests {
         ];
 
         pub(super) const TRACES: &[&str] = &[
+            "retention_days",
             "start_time",
             "trace_id",
             "span_id",
@@ -8878,6 +9511,7 @@ mod tests {
         ];
 
         const METRIC_COMMON: &[&str] = &[
+            "retention_days",
             "resource_attributes",
             "resource_schema_url",
             "scope_name",
@@ -9593,6 +10227,7 @@ mod tests {
             datasource: "traces".to_owned(),
             row_count: 1,
             payload: vec![0u8; payload_bytes].into(),
+            retention_days: None,
         }
     }
 
@@ -10039,8 +10674,12 @@ mod tests {
             requests: Arc<StdMutex<Vec<String>>>,
             /// PUTs to keys under this prefix answer 500.
             failing_puts: Arc<StdMutex<Option<String>>>,
+            /// PUTs to keys under this prefix answer 403, storing nothing.
+            rejected_puts: Arc<StdMutex<Option<String>>>,
             /// PUTs to keys under this prefix never answer.
             stalled_puts: Arc<StdMutex<Option<String>>>,
+            /// PUTs to keys under this prefix answer after the delay.
+            slow_puts: Arc<StdMutex<Option<(String, Duration)>>>,
             writes: Arc<AtomicU64>,
         }
 
@@ -10053,8 +10692,21 @@ mod tests {
                 *self.failing_puts.lock().unwrap() = Some(prefix.to_owned());
             }
 
+            pub(super) fn heal_puts(&self) {
+                *self.failing_puts.lock().unwrap() = None;
+                *self.rejected_puts.lock().unwrap() = None;
+            }
+
+            pub(super) fn reject_puts_under(&self, prefix: &str) {
+                *self.rejected_puts.lock().unwrap() = Some(prefix.to_owned());
+            }
+
             pub(super) fn stall_puts_under(&self, prefix: &str) {
                 *self.stalled_puts.lock().unwrap() = Some(prefix.to_owned());
+            }
+
+            pub(super) fn slow_puts_under(&self, prefix: &str, delay: Duration) {
+                *self.slow_puts.lock().unwrap() = Some((prefix.to_owned(), delay));
             }
 
             fn next_etag(&self) -> String {
@@ -10109,6 +10761,10 @@ mod tests {
                 if stalled.is_some_and(|prefix| key.starts_with(&prefix)) {
                     std::future::pending::<()>().await;
                 }
+                let slow = state.slow_puts.lock().unwrap().clone();
+                if let Some((_, delay)) = slow.filter(|(prefix, _)| key.starts_with(prefix)) {
+                    sleep(delay).await;
+                }
             }
             let mut objects = state.objects.lock().unwrap();
             match method {
@@ -10116,6 +10772,10 @@ mod tests {
                     let failing = state.failing_puts.lock().unwrap().clone();
                     if failing.is_some_and(|prefix| key.starts_with(&prefix)) {
                         return (StatusCode::INTERNAL_SERVER_ERROR, none, Vec::new());
+                    }
+                    let rejected = state.rejected_puts.lock().unwrap().clone();
+                    if rejected.is_some_and(|prefix| key.starts_with(&prefix)) {
+                        return (StatusCode::FORBIDDEN, none, Vec::new());
                     }
                     // Real S3 refuses a PUT without Content-Length (411
                     // MissingContentLength); accepting one hid the heartbeat bug.
@@ -10141,6 +10801,14 @@ mod tests {
                     (StatusCode::OK, response, Vec::new())
                 }
                 axum::http::Method::DELETE => {
+                    if let Some(expected) = headers.get("if-match") {
+                        let Some((_, _, etag)) = objects.get(&key) else {
+                            return (StatusCode::NOT_FOUND, none, Vec::new());
+                        };
+                        if expected.to_str().ok() != Some(format!("\"{etag}\"").as_str()) {
+                            return (StatusCode::PRECONDITION_FAILED, none, Vec::new());
+                        }
+                    }
                     objects.remove(&key);
                     (StatusCode::NO_CONTENT, none, Vec::new())
                 }
@@ -10201,7 +10869,12 @@ mod tests {
         }
     }
 
+    /// A store that ships a segment as soon as it seals.
     fn test_wal_store(endpoint: &str) -> Arc<WalSegmentStore> {
+        test_wal_store_with_grace(endpoint, Duration::ZERO)
+    }
+
+    fn test_wal_store_with_grace(endpoint: &str, ship_grace: Duration) -> Arc<WalSegmentStore> {
         Arc::new(WalSegmentStore::new(
             Client::new(),
             &crate::wal_store::WalStoreConfig {
@@ -10212,6 +10885,31 @@ mod tests {
                 timeout: Duration::from_secs(5),
                 orphan_after: Duration::from_secs(600),
                 heartbeat_interval: Duration::from_secs(60),
+                ship_grace,
+            },
+            Arc::new(crate::aws::CredentialsProvider::from_static(
+                "test-key".to_owned(),
+                "test-secret".to_owned(),
+            )),
+        ))
+    }
+
+    /// A store whose owner fences itself after `orphan_after / 2` without a heartbeat.
+    fn test_wal_store_orphaned_after(
+        endpoint: &str,
+        orphan_after: Duration,
+    ) -> Arc<WalSegmentStore> {
+        Arc::new(WalSegmentStore::new(
+            Client::new(),
+            &crate::wal_store::WalStoreConfig {
+                endpoint: endpoint.to_owned(),
+                bucket: "maple-wal-test".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "wal".to_owned(),
+                timeout: Duration::from_secs(5),
+                orphan_after,
+                heartbeat_interval: Duration::from_secs(60),
+                ship_grace: Duration::ZERO,
             },
             Arc::new(crate::aws::CredentialsProvider::from_static(
                 "test-key".to_owned(),
@@ -10243,7 +10941,9 @@ mod tests {
         let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
 
         let wal = ShardedWal::open(&cfg).expect("open WAL");
-        wal.attach_object_store(&test_wal_store(&endpoint));
+        let store = test_wal_store(&endpoint);
+        store.heartbeat().await.expect("heartbeat");
+        wal.attach_object_store(&store);
         let store_owner = wal.store.get().unwrap().owner().to_owned();
         let frame = wal_test_frame(200);
 
@@ -10282,6 +10982,269 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_segment_exported_inside_the_ship_grace_never_reaches_the_bucket() {
+        // The healthy pipeline: export finishes moments after the seal, so the
+        // segment costs the object store neither an upload nor a delete.
+        let queue_dir = unique_test_dir("wal-ship-grace-exported");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, 240);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let grace = Duration::from_millis(300);
+
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        let (events, receiver) = mpsc::channel(8);
+        tokio::spawn(run_segment_shipper(
+            wal.lanes.clone(),
+            test_wal_store_with_grace(&endpoint, grace),
+            receiver,
+        ));
+        // A sealed segment the lane still holds, so an upload would have bytes to send.
+        let frame = wal_test_frame(200);
+        let (sealed, _, _) = wal.append(0, &frame).await.expect("append a");
+        wal.append(0, &frame).await.expect("append b");
+
+        // Queued together, so the grace cannot run out between them on a slow disk.
+        for event in [
+            SegmentEvent::Sealed {
+                lane: 0,
+                seq: sealed,
+            },
+            SegmentEvent::Exported {
+                lane: 0,
+                seq: sealed,
+            },
+        ] {
+            events.send(event).await.unwrap();
+        }
+
+        sleep(grace * 3).await;
+        assert_eq!(
+            bucket.requests(),
+            Vec::<String>::new(),
+            "a segment that exported inside the grace is not uploaded or deleted"
+        );
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_segment_still_owed_after_the_ship_grace_is_uploaded() {
+        // The release valve: exports are behind, so the sealed segment ships once
+        // the grace is spent, and its object goes away when the frames export.
+        let queue_dir = unique_test_dir("wal-ship-grace-owed");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, 240);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let grace = Duration::from_millis(300);
+
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        let store = test_wal_store_with_grace(&endpoint, grace);
+        store.heartbeat().await.expect("heartbeat");
+        let owner = store.owner().to_owned();
+        wal.attach_object_store(&store);
+        let frame = wal_test_frame(200);
+        let (seg_a, _, end_a) = wal.append(0, &frame).await.expect("append a");
+        wal.append(0, &frame).await.expect("append b");
+        let key = format!("wal/v1/segments/{owner}/shard-000-tinybird/{seg_a:012}.seg");
+        wait_for("the owed segment to ship", || bucket.get(&key).is_some()).await;
+
+        wal.mark_exported(
+            0,
+            SegmentCursor {
+                seq: seg_a,
+                offset: end_a,
+            },
+            end_a,
+        )
+        .await
+        .expect("mark_exported");
+        wait_for("the exported segment's object to be dropped", || {
+            bucket.get(&key).is_none()
+        })
+        .await;
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    /// Stream requests through a pipeline whose warehouse takes 20ms an import,
+    /// each request sealing a segment while the one before is still exporting,
+    /// then drain. Returns the segments sealed and the object-store requests
+    /// made for them.
+    async fn segment_requests_of_a_healthy_stream(ship_grace: Duration) -> (u64, Vec<String>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let tinybird = format!("http://{}", listener.local_addr().unwrap());
+        let warehouse = Router::new().route(
+            "/v0/events",
+            post(|| async {
+                sleep(Duration::from_millis(20)).await;
+                StatusCode::OK
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, warehouse).await.unwrap();
+        });
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let queue_dir = unique_test_dir("wal-ship-healthy");
+        let mut cfg = test_cfg();
+        cfg.endpoint = tinybird;
+        cfg.queue_dir = queue_dir.clone();
+        cfg.wal_shards = 1;
+        cfg.batch_max_wait = Duration::from_millis(1);
+        cfg.wal_segment_max_bytes = 256;
+        // Room for the whole stream, so a slow runner queues instead of refusing.
+        cfg.queue_channel_capacity = 1024;
+        cfg.queue_max_bytes = 64 * 1024 * 1024;
+        cfg.org_queue_max_bytes = 64 * 1024 * 1024;
+        let pipeline = TelemetryPipeline::new_with_object_store(
+            cfg,
+            Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            None,
+            true,
+            Some(test_wal_store_with_grace(&endpoint, ship_grace)),
+        )
+        .await
+        .unwrap();
+        let lane = &pipeline.inner.wal.lanes[lane_index(0, ExportDestination::Tinybird)];
+        let first = lane.active_seq.load(Ordering::Acquire);
+
+        for _ in 0..40 {
+            pipeline
+                .accept_logs("org_ship", &populated_log_request())
+                .await
+                .unwrap();
+        }
+        assert_eq!(pipeline.drain_wal(Duration::from_secs(5)).await, 0);
+        let sealed = lane.active_seq.load(Ordering::Acquire) - first;
+        // Long enough for any segment still waiting out the grace to come due.
+        sleep(ship_grace + Duration::from_millis(300)).await;
+        let requests = bucket
+            .requests()
+            .into_iter()
+            .filter(|request| request.contains("/segments/"))
+            .collect();
+        drop(std::fs::remove_dir_all(queue_dir));
+        (sealed, requests)
+    }
+
+    #[tokio::test]
+    async fn a_healthy_pipeline_exports_its_segments_without_touching_the_bucket() {
+        // The object store is a release valve. With the warehouse keeping up,
+        // every segment exports inside the grace and none is uploaded or deleted.
+        // A grace far above the 20ms export, so a slow CI disk does not spend it.
+        let (sealed, requests) =
+            segment_requests_of_a_healthy_stream(Duration::from_millis(1500)).await;
+        assert!(sealed >= 20, "the stream sealed segments: {sealed}");
+        assert_eq!(requests, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_segment_the_shutdown_flush_uploads_is_deleted_when_it_exports_inside_the_grace() {
+        // The flush uploads outside the shipper, which still holds the segment in
+        // its grace. Skipping the delete on export left the object for the next
+        // boot to replay as duplicate rows.
+        let queue_dir = unique_test_dir("wal-ship-grace-flush");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        let store = test_wal_store_with_grace(&endpoint, Duration::from_secs(30));
+        let owner = store.owner().to_owned();
+        wal.attach_object_store(&store);
+
+        let frame = wal_test_frame(200);
+        let (seq, _, end) = wal.append(0, &frame).await.expect("append");
+        assert_eq!(wal.flush_to_object_store().await, end, "the tail ships");
+        let key = format!("wal/v1/segments/{owner}/shard-000-tinybird/{seq:012}.seg");
+        assert!(bucket.get(&key).is_some());
+
+        wal.mark_exported(0, SegmentCursor { seq, offset: end }, end)
+            .await
+            .expect("mark_exported");
+        wait_for("the flushed segment's object to be dropped", || {
+            bucket.get(&key).is_none()
+        })
+        .await;
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_segment_that_exports_during_its_shutdown_upload_is_deleted_after_it() {
+        // The export's delete can run while the flush PUT is in flight, and the
+        // object lands after it. The flush re-checks once its PUT completes.
+        let queue_dir = unique_test_dir("wal-flush-export-race");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        bucket.slow_puts_under("wal/v1/segments/", Duration::from_millis(300));
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        // No shipper, so only the flush can remove the object.
+        let store = test_wal_store(&endpoint);
+        store.heartbeat().await.expect("heartbeat");
+        let owner = store.owner().to_owned();
+
+        let frame = wal_test_frame(200);
+        let (seq, _, end) = wal.append(0, &frame).await.expect("append");
+        let key = format!("wal/v1/segments/{owner}/shard-000-tinybird/{seq:012}.seg");
+        let export_mid_put = async {
+            wait_for("the flush PUT to start", || {
+                bucket.requests().contains(&format!("PUT {key}"))
+            })
+            .await;
+            wal.mark_exported(0, SegmentCursor { seq, offset: end }, end)
+                .await
+                .expect("mark_exported");
+        };
+        let (shipped, ()) = tokio::join!(wal.flush_segments_to(&store), export_mid_put);
+        assert_eq!(shipped, end, "the tail was uploaded");
+        assert_eq!(
+            bucket.get(&key),
+            None,
+            "and deleted once it was seen exported"
+        );
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_failed_segment_upload_is_tried_again() {
+        // One transport blip used to leave the segment local-only for good, and
+        // the segments that reach an upload now are the ones that need the copy.
+        let queue_dir = unique_test_dir("wal-ship-retry");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, 240);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        bucket.fail_puts_under("wal/v1/segments/");
+
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        let store = test_wal_store(&endpoint);
+        store.heartbeat().await.expect("heartbeat");
+        let owner = store.owner().to_owned();
+        wal.attach_object_store(&store);
+        let frame = wal_test_frame(200);
+        let (seg_a, _, _) = wal.append(0, &frame).await.expect("append a");
+        wal.append(0, &frame).await.expect("append b");
+        let key = format!("wal/v1/segments/{owner}/shard-000-tinybird/{seg_a:012}.seg");
+
+        wait_for("the first upload to fail", || {
+            bucket.requests().contains(&format!("PUT {key}"))
+        })
+        .await;
+        bucket.fail_puts_under("nothing/");
+        wait_for("the retry to ship the segment", || {
+            bucket.get(&key).is_some()
+        })
+        .await;
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
     async fn a_dropped_sealed_event_is_shipped_with_the_next_one() {
         // `notify` drops events on a full channel rather than block an append. A
         // lost `Sealed` must not leave its segment local-only for good.
@@ -10291,6 +11254,7 @@ mod tests {
         let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
         let wal = ShardedWal::open(&cfg).expect("open WAL");
         let store = test_wal_store(&endpoint);
+        store.heartbeat().await.expect("heartbeat");
         let owner = store.owner().to_owned();
         let (events, receiver) = mpsc::channel(8);
         tokio::spawn(run_segment_shipper(wal.lanes.clone(), store, receiver));
@@ -10377,6 +11341,721 @@ mod tests {
         let later = Utc::now() + chrono::Duration::minutes(10);
         assert!(booting.claim("renewed", later).await.unwrap().is_none());
         assert!(booting.claim("idle", later).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_claim_fences_a_live_owner_whose_heartbeats_stopped_landing() {
+        // A live owner whose heartbeat PUTs failed for the orphan window used to
+        // never learn it was claimed, and kept exporting what the claimer recovered.
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store(&endpoint);
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        owner
+            .put_segment("shard-000-tinybird", 7, b"frames".to_vec())
+            .await
+            .expect("upload");
+        let owner_key = format!("wal/v1/owners/{}", owner.owner());
+        bucket.age(&owner_key, chrono::Duration::hours(1));
+
+        let peer = test_wal_store(&endpoint);
+        assert!(peer
+            .claim(owner.owner(), Utc::now())
+            .await
+            .unwrap()
+            .is_some());
+
+        assert!(
+            !owner.heartbeat().await.expect("heartbeat"),
+            "the next heartbeat finds the claim"
+        );
+        assert!(owner.is_claimed());
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 7),
+            SegmentFence::Claimed
+        );
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 8),
+            SegmentFence::Live,
+            "a segment never uploaded is still the owner's to export"
+        );
+        assert!(owner
+            .put_segment("shard-000-tinybird", 9, b"frames".to_vec())
+            .await
+            .is_err());
+        owner
+            .delete_segment("shard-000-tinybird", 7)
+            .await
+            .expect("delete");
+        assert!(
+            bucket
+                .get(&format!(
+                    "wal/v1/segments/{}/shard-000-tinybird/000000000007.seg",
+                    owner.owner()
+                ))
+                .is_some(),
+            "the claimer's segment is not deleted under it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_backs_off_an_owner_whose_heartbeat_is_fresh() {
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store(&endpoint);
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+
+        let peer = test_wal_store(&endpoint);
+        assert!(peer
+            .claim(owner.owner(), Utc::now())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            bucket
+                .get(&format!("wal/v1/claims/{}", owner.owner()))
+                .is_none(),
+            "the claim is given back"
+        );
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        assert!(!owner.is_claimed());
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_whose_answer_was_lost_is_not_mistaken_for_a_claim() {
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store(&endpoint);
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        // Our own write landed but its ETag never reached us.
+        let owner_key = format!("wal/v1/owners/{}", owner.owner());
+        bucket.put_aged(
+            &owner_key,
+            format!("heartbeat {} lost-answer", owner.owner()).into_bytes(),
+            chrono::Duration::zero(),
+        );
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        assert!(!owner.is_claimed());
+    }
+
+    #[tokio::test]
+    async fn a_key_released_after_a_lost_first_heartbeat_covers_no_upload() {
+        // A first heartbeat that landed unanswered leaves no ETag, so the next one is
+        // If-None-Match and recreates the key once a claimer released it.
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store(&endpoint);
+        let owner_key = format!("wal/v1/owners/{}", owner.owner());
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(owner.heartbeat().await.is_err());
+        bucket.put_aged(
+            &owner_key,
+            format!("heartbeat {} lost-answer", owner.owner()).into_bytes(),
+            chrono::Duration::hours(1),
+        );
+        assert!(matches!(
+            owner
+                .put_segment("shard-000-tinybird", 7, b"frames".to_vec())
+                .await,
+            Err(PutSegmentError::Fenced)
+        ));
+        bucket.heal_puts();
+
+        let peer = test_wal_store(&endpoint);
+        let claim = peer
+            .claim(owner.owner(), Utc::now())
+            .await
+            .unwrap()
+            .expect("claim");
+        assert_eq!(
+            peer.release_owner(&claim).await.unwrap(),
+            ClaimRelease::Released
+        );
+        assert!(
+            bucket.keys().iter().all(|key| !key.contains("/segments/")),
+            "the claimer had nothing to recover: {:?}",
+            bucket.keys()
+        );
+
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        owner
+            .put_segment("shard-000-tinybird", 7, b"frames".to_vec())
+            .await
+            .expect("upload once a heartbeat confirmed");
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 7),
+            SegmentFence::Live
+        );
+    }
+
+    #[tokio::test]
+    async fn an_owner_holds_uploaded_segments_once_its_heartbeat_lapses() {
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        owner
+            .put_segment("shard-000-tinybird", 3, b"frames".to_vec())
+            .await
+            .expect("upload");
+
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(owner.heartbeat().await.is_err());
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 3),
+            SegmentFence::Hold,
+            "past half the orphan window, uploaded frames wait"
+        );
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 4),
+            SegmentFence::Live
+        );
+
+        bucket.heal_puts();
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 3),
+            SegmentFence::Live
+        );
+    }
+
+    #[tokio::test]
+    async fn a_segment_sealed_while_fenced_is_uploaded_once_a_heartbeat_lands() {
+        // A fenced refusal sends nothing, so it must not spend the shipper's three attempts.
+        let queue_dir = unique_test_dir("wal-ship-fenced");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, 240);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let store = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(store.heartbeat().await.is_err());
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(store.upload_fence(), SegmentFence::Hold);
+
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        let (events, receiver) = mpsc::channel(8);
+        tokio::spawn(run_segment_shipper(
+            wal.lanes.clone(),
+            Arc::clone(&store),
+            receiver,
+        ));
+        let frame = wal_test_frame(200);
+        let (sealed, _, _) = wal.append(0, &frame).await.expect("append a");
+        wal.append(0, &frame).await.expect("append b");
+        events
+            .send(SegmentEvent::Sealed {
+                lane: 0,
+                seq: sealed,
+            })
+            .await
+            .unwrap();
+
+        // Longer than three one-second retries, which used to leave it local-only.
+        sleep(SEGMENT_SHIP_RETRY_DELAY * (SEGMENT_SHIP_ATTEMPTS + 1)).await;
+        let key = format!(
+            "wal/v1/segments/{}/shard-000-tinybird/{sealed:012}.seg",
+            store.owner()
+        );
+        assert_eq!(bucket.get(&key), None, "nothing ships while fenced");
+
+        bucket.heal_puts();
+        // One heartbeat keeps the owner live for 200ms, less than the shipper's recheck.
+        let heartbeats = tokio::spawn(run_owner_heartbeat(
+            Arc::clone(&store),
+            Duration::from_millis(50),
+        ));
+        wait_for("the fenced segment to ship", || bucket.get(&key).is_some()).await;
+        heartbeats.abort();
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn only_a_confirmed_upload_is_left_to_a_claimer() {
+        // A failed PUT may have stored nothing, so a claimer may never see it;
+        // ceding it lost the frames. A duplicate is the lesser failure.
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store(&endpoint);
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        owner
+            .put_segment("shard-000-tinybird", 3, b"frames".to_vec())
+            .await
+            .expect("upload");
+        bucket.reject_puts_under("wal/v1/segments/");
+        assert!(owner
+            .put_segment("shard-000-tinybird", 4, b"frames".to_vec())
+            .await
+            .is_err());
+        bucket.heal_puts();
+        bucket.fail_puts_under("wal/v1/segments/");
+        assert!(owner
+            .put_segment("shard-000-tinybird", 5, b"frames".to_vec())
+            .await
+            .is_err());
+        bucket.heal_puts();
+
+        bucket.age(
+            &format!("wal/v1/owners/{}", owner.owner()),
+            chrono::Duration::hours(1),
+        );
+        let peer = test_wal_store(&endpoint);
+        assert!(peer
+            .claim(owner.owner(), Utc::now())
+            .await
+            .unwrap()
+            .is_some());
+        assert!(!owner.heartbeat().await.expect("heartbeat"));
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 4),
+            SegmentFence::Live,
+            "the owner still exports what the store refused"
+        );
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 5),
+            SegmentFence::Live,
+            "a 5xx may have stored nothing, so the owner still exports it"
+        );
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 3),
+            SegmentFence::Claimed,
+            "a confirmed upload is the claimer's"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conditional_delete_leaves_a_newer_version() {
+        // A claimer giving its claim back must not delete a successor's marker.
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let s3 = crate::aws::S3Client::new(
+            Client::new(),
+            &endpoint,
+            "maple-wal-test".to_owned(),
+            "us-east-1".to_owned(),
+            Arc::new(crate::aws::CredentialsProvider::from_static(
+                "test-key".to_owned(),
+                "test-secret".to_owned(),
+            )),
+            Duration::from_secs(5),
+        );
+        let key = "wal/v1/claims/someone";
+        let ours = s3
+            .put_with(key, b"a".to_vec(), crate::aws::PutCondition::Absent)
+            .await
+            .expect("claim")
+            .expect("etag");
+        bucket.put_aged(key, b"b".to_vec(), chrono::Duration::zero());
+        let refused = s3
+            .delete_if_match(key, &ours)
+            .await
+            .expect_err("stale ETag");
+        assert_eq!(refused.status(), Some(412));
+        assert_eq!(bucket.get(key).as_deref(), Some(&b"b"[..]));
+        assert!(s3
+            .delete_if_match("wal/v1/claims/gone", &ours)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_owner_stops_uploading_once_its_heartbeat_lapses() {
+        // A late upload could land after a claimer's last listing and be skipped by both.
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let owner = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(owner.heartbeat().await.is_err());
+        sleep(Duration::from_millis(250)).await;
+
+        assert!(owner
+            .put_segment("shard-000-tinybird", 6, b"frames".to_vec())
+            .await
+            .is_err());
+        assert!(
+            !bucket
+                .requests()
+                .iter()
+                .any(|request| request.starts_with("PUT ") && request.contains("/segments/")),
+            "no segment PUT is sent while fenced"
+        );
+        assert_eq!(
+            owner.segment_fence("shard-000-tinybird", 6),
+            SegmentFence::Live,
+            "the segment stays local, so its frames still export"
+        );
+
+        bucket.heal_puts();
+        assert!(owner.heartbeat().await.expect("heartbeat"));
+        owner
+            .put_segment("shard-000-tinybird", 6, b"frames".to_vec())
+            .await
+            .expect("upload once live again");
+    }
+
+    /// One lane's export worker over `wal`, posting to `endpoint`.
+    fn fencing_export_worker(cfg: TinybirdConfig, wal: Arc<ShardedWal>) -> ExportWorker {
+        let (_, receiver) = mpsc::channel(1);
+        ExportWorker {
+            lane: lane_index(0, ExportDestination::Tinybird),
+            shard: 0,
+            destination: ExportDestination::Tinybird,
+            clickhouse_breakers: Arc::new(ClickHouseBreakerRegistry::new(cfg.clickhouse_breaker)),
+            cfg: Arc::new(cfg),
+            wal,
+            org_queue_bytes: Arc::new(DashMap::new()),
+            clickhouse_targets: None,
+            http: Client::new().into(),
+            clickhouse_http: Client::new().into(),
+            receiver,
+        }
+    }
+
+    /// A WAL whose sealed segment was uploaded, and the frames it replays.
+    async fn uploaded_wal(
+        name: &str,
+        tinybird: &str,
+        store: &Arc<WalSegmentStore>,
+    ) -> (PathBuf, TinybirdConfig, Arc<ShardedWal>, Vec<QueuedFrame>) {
+        let queue_dir = unique_test_dir(name);
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let mut cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        cfg.endpoint = tinybird.to_owned();
+        let wal = Arc::new(ShardedWal::open(&cfg).expect("open WAL"));
+        drop(wal.store.set(Arc::clone(store)));
+        let mut frame = wal_test_frame(0);
+        frame.payload = Bytes::from_static(b"{\"x\":1}\n");
+        let (seq, _, _) = wal.append(0, &frame).await.expect("append");
+        wal.seal_all();
+        let bytes = wal.lanes[0].read_segment(seq).expect("segment");
+        // Opening the WAL can outlast a short test fence; uploads need a fresh heartbeat.
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        store
+            .put_segment("shard-000-tinybird", seq, bytes)
+            .await
+            .expect("upload");
+        let frames = wal.replay(0).await.expect("replay");
+        assert_eq!(frames.len(), 1);
+        (queue_dir, cfg, wal, frames)
+    }
+
+    #[tokio::test]
+    async fn the_shutdown_flush_ships_the_tail_once_a_heartbeat_lifts_the_fence() {
+        // The heartbeat only lapsed: refusing the flush left the tail local-only.
+        let queue_dir = unique_test_dir("wal-flush-fenced");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let wal = ShardedWal::open(&cfg).expect("open WAL");
+        let store = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        wal.attach_object_store(&store);
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        let (seq, _, end) = wal.append(0, &wal_test_frame(200)).await.expect("append");
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(store.heartbeat().await.is_err());
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(store.upload_fence(), SegmentFence::Hold);
+
+        bucket.heal_puts();
+        assert_eq!(wal.flush_to_object_store().await, end, "the tail ships");
+        let key = format!(
+            "wal/v1/segments/{}/shard-000-tinybird/{seq:012}.seg",
+            store.owner()
+        );
+        assert!(bucket.get(&key).is_some());
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn an_acknowledged_frame_does_not_hold_a_resumed_pass() {
+        // Only frames still to send can race a claimer; an acked one held local-only work.
+        let (tinybird, mut imports) = spawn_fake_tinybird().await;
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let store = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        let queue_dir = unique_test_dir("wal-fence-acked");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let mut cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        cfg.endpoint = tinybird;
+        let wal = Arc::new(ShardedWal::open(&cfg).expect("open WAL"));
+        drop(wal.store.set(Arc::clone(&store)));
+        let mut frame = wal_test_frame(0);
+        frame.payload = Bytes::from_static(b"{\"x\":1}\n");
+        let (uploaded, _, _) = wal.append(0, &frame).await.expect("append");
+        wal.seal_all();
+        let (local, _, _) = wal.append(0, &frame).await.expect("append");
+        wal.seal_all();
+        assert_ne!(uploaded, local);
+        let bytes = wal.lanes[0].read_segment(uploaded).expect("segment");
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        store
+            .put_segment("shard-000-tinybird", uploaded, bytes)
+            .await
+            .expect("upload");
+        let frames = wal.replay(0).await.expect("replay");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].segment, uploaded);
+
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(store.heartbeat().await.is_err());
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            store.segment_fence("shard-000-tinybird", uploaded),
+            SegmentFence::Hold
+        );
+        let worker = fencing_export_worker(cfg, Arc::clone(&wal));
+        let pass = tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.export_and_mark(&frames, &mut vec![true, false].into()),
+        )
+        .await
+        .expect("the acked frame does not hold the batch")
+        .expect("export");
+        assert_eq!(pass, ExportPass::Done);
+        assert!(imports.try_recv().is_ok(), "the local-only frame is sent");
+        assert_eq!(wal.backlog_bytes(), 0);
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_held_batch_still_sheds_frames_past_the_max_queue_age() {
+        // Otherwise a long object store outage stops the lane draining until its WAL fills.
+        let (tinybird, mut imports) = spawn_fake_tinybird().await;
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let store = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        let (queue_dir, mut cfg, wal, frames) =
+            uploaded_wal("wal-fence-shed", &tinybird, &store).await;
+        cfg.queue_max_age = Duration::from_millis(100);
+
+        bucket.fail_puts_under("wal/v1/owners/");
+        assert!(store.heartbeat().await.is_err());
+        sleep(Duration::from_millis(250)).await;
+        let worker = fencing_export_worker(cfg, Arc::clone(&wal));
+        let pass = tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.export_and_mark(&frames, &mut vec![false].into()),
+        )
+        .await
+        .expect("a stale held batch is not waited on")
+        .expect("export");
+        assert_eq!(pass, ExportPass::Done);
+        assert!(
+            imports.try_recv().is_err(),
+            "the stale frame is shed, not sent"
+        );
+        assert_eq!(wal.backlog_bytes(), 0);
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_resumed_pass_adds_to_the_batch_shed_totals() {
+        // A frame shed before the fence must stay in the batch's totals.
+        let (tinybird, _imports) = spawn_fake_tinybird().await;
+        let queue_dir = unique_test_dir("wal-shed-totals");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let mut cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        cfg.endpoint = tinybird;
+        cfg.queue_max_age = Duration::from_millis(100);
+        let wal = Arc::new(ShardedWal::open(&cfg).expect("open WAL"));
+        let mut frame = wal_test_frame(0);
+        frame.payload = Bytes::from_static(b"{\"x\":1}\n");
+        wal.append(0, &frame).await.expect("append");
+        wal.append(0, &frame).await.expect("append");
+        wal.seal_all();
+        let frames = wal.replay(0).await.expect("replay");
+        assert_eq!(frames.len(), 2);
+        let rows = frames[0].row_count;
+        sleep(Duration::from_millis(150)).await;
+
+        let worker = fencing_export_worker(cfg, Arc::clone(&wal));
+        let mut progress = BatchProgress {
+            acked: vec![true, false],
+            shed_frames: 1,
+            shed_rows: rows,
+        };
+        let pass = worker
+            .export_and_mark(&frames, &mut progress)
+            .await
+            .expect("export");
+        assert_eq!(pass, ExportPass::Done);
+        assert_eq!(progress.shed_frames, 2);
+        assert_eq!(progress.shed_rows, rows + frames[1].row_count);
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn an_export_of_uploaded_frames_waits_for_the_heartbeat_to_land() {
+        let (tinybird, mut imports) = spawn_fake_tinybird().await;
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let store = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        let (queue_dir, cfg, wal, frames) = uploaded_wal("wal-fence-hold", &tinybird, &store).await;
+
+        bucket.fail_puts_under("wal/v1/owners/");
+        let heartbeats = tokio::spawn(run_owner_heartbeat(
+            Arc::clone(&store),
+            Duration::from_millis(50),
+        ));
+        sleep(Duration::from_millis(250)).await;
+        let worker = fencing_export_worker(cfg, Arc::clone(&wal));
+        let export = tokio::spawn(async move {
+            let mut acked = BatchProgress::from(vec![false; frames.len()]);
+            worker.export_and_mark(&frames, &mut acked).await
+        });
+        sleep(Duration::from_millis(300)).await;
+        assert!(imports.try_recv().is_err(), "nothing is sent while fenced");
+        assert!(wal.backlog_bytes() > 0);
+
+        bucket.heal_puts();
+        let pass = tokio::time::timeout(Duration::from_secs(5), export)
+            .await
+            .expect("the export resumes")
+            .unwrap()
+            .expect("export");
+        assert_eq!(pass, ExportPass::Done);
+        assert!(
+            imports.try_recv().is_ok(),
+            "exported once the owner is live"
+        );
+        assert_eq!(wal.backlog_bytes(), 0);
+        heartbeats.abort();
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_fenced_export_resumes_without_resending_acknowledged_posts() {
+        // Logs post fine, traces are throttled until the fence stops the pass.
+        let throttle_traces = Arc::new(AtomicBool::new(true));
+        let (tx, mut imports) = mpsc::unbounded_channel::<String>();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let tinybird = format!("http://{}", listener.local_addr().unwrap());
+        let throttle = Arc::clone(&throttle_traces);
+        let app = Router::new().route(
+            "/v0/events",
+            post(move |Query(query): Query<HashMap<String, String>>| {
+                let name = query.get("name").cloned().unwrap_or_default();
+                let throttled = name == "traces" && throttle.load(Ordering::SeqCst);
+                if !throttled {
+                    drop(tx.send(name));
+                }
+                async move {
+                    if throttled {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let store = test_wal_store_orphaned_after(&endpoint, Duration::from_millis(400));
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        let queue_dir = unique_test_dir("wal-fence-resume");
+        std::fs::create_dir_all(&queue_dir).unwrap();
+        let mut cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, WAL_SEGMENT_MAX_BYTES);
+        cfg.endpoint = tinybird;
+        let wal = Arc::new(ShardedWal::open(&cfg).expect("open WAL"));
+        drop(wal.store.set(Arc::clone(&store)));
+        let mut seq = 0;
+        for datasource in ["logs", "traces"] {
+            let mut frame = wal_test_frame(0);
+            frame.datasource = datasource.to_owned();
+            frame.payload = Bytes::from_static(b"{\"x\":1}\n");
+            seq = wal.append(0, &frame).await.expect("append").0;
+        }
+        wal.seal_all();
+        let bytes = wal.lanes[0].read_segment(seq).expect("segment");
+        // Opening the WAL can outlast a short test fence; uploads need a fresh heartbeat.
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        store
+            .put_segment("shard-000-tinybird", seq, bytes)
+            .await
+            .expect("upload");
+        let frames = wal.replay(0).await.expect("replay");
+        assert_eq!(frames.len(), 2);
+
+        bucket.fail_puts_under("wal/v1/owners/");
+        let heartbeats = tokio::spawn(run_owner_heartbeat(
+            Arc::clone(&store),
+            Duration::from_millis(50),
+        ));
+        let worker = fencing_export_worker(cfg, Arc::clone(&wal));
+        let mut acked = BatchProgress::from(vec![false; frames.len()]);
+        let pass = tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.export_and_mark(&frames, &mut acked),
+        )
+        .await
+        .expect("the fence stops the pass")
+        .expect("export");
+        assert_eq!(pass, ExportPass::Fenced);
+        assert_eq!(imports.try_recv().ok().as_deref(), Some("logs"));
+
+        throttle_traces.store(false, Ordering::SeqCst);
+        bucket.heal_puts();
+        let pass = tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.export_and_mark(&frames, &mut acked),
+        )
+        .await
+        .expect("the export resumes")
+        .expect("export");
+        assert_eq!(pass, ExportPass::Done);
+        assert_eq!(imports.try_recv().ok().as_deref(), Some("traces"));
+        assert!(
+            imports.try_recv().is_err(),
+            "logs are not sent a second time"
+        );
+        assert_eq!(wal.backlog_bytes(), 0);
+        heartbeats.abort();
+
+        drop(std::fs::remove_dir_all(queue_dir));
+    }
+
+    #[tokio::test]
+    async fn a_claimed_owner_leaves_its_uploaded_frames_to_the_claimer() {
+        let (tinybird, mut imports) = spawn_fake_tinybird().await;
+        let (endpoint, bucket) = fake_s3::spawn("maple-wal-test").await;
+        let store = test_wal_store(&endpoint);
+        assert!(store.heartbeat().await.expect("heartbeat"));
+        let (queue_dir, cfg, wal, frames) =
+            uploaded_wal("wal-fence-ceded", &tinybird, &store).await;
+
+        bucket.age(
+            &format!("wal/v1/owners/{}", store.owner()),
+            chrono::Duration::hours(1),
+        );
+        let peer = test_wal_store(&endpoint);
+        assert!(peer
+            .claim(store.owner(), Utc::now())
+            .await
+            .unwrap()
+            .is_some());
+        assert!(!store.heartbeat().await.expect("heartbeat"));
+
+        let worker = fencing_export_worker(cfg, Arc::clone(&wal));
+        assert_eq!(
+            worker
+                .export_and_mark(&frames, &mut vec![false].into())
+                .await
+                .expect("export"),
+            ExportPass::Done
+        );
+        sleep(Duration::from_millis(100)).await;
+        assert!(
+            imports.try_recv().is_err(),
+            "the claimer exports them, not us"
+        );
+        assert_eq!(wal.backlog_bytes(), 0, "the cursor still moves past them");
+
+        drop(std::fs::remove_dir_all(queue_dir));
     }
 
     #[tokio::test]
@@ -11080,6 +12759,525 @@ mod tests {
             assert_eq!(histogram["sum"], 42.5);
             assert_eq!(histogram["bucket_counts"], serde_json::json!([1, 9]));
             assert_eq!(histogram["explicit_bounds"], serde_json::json!([0.1]));
+        }
+    }
+    /// Rows carry `retention_days`, a frame holds one period and an export batch one.
+    mod retention_stamps {
+        use super::*;
+        use opentelemetry_proto::tonic::logs::v1::{ResourceLogs, ScopeLogs};
+        use std::collections::BTreeSet;
+
+        const OWN_SOURCE: &str = "src_own";
+        const SHORT_SOURCE: &str = "src_short";
+        const LONG_SOURCE: &str = "src_long";
+
+        /// A default-key request's periods: its own source keeps 30 days, and the
+        /// two integration sources it may name keep 7 and 90.
+        fn named() -> Vec<(String, u16)> {
+            vec![(SHORT_SOURCE.to_owned(), 7), (LONG_SOURCE.to_owned(), 90)]
+        }
+
+        fn log(body: &str) -> LogRecord {
+            LogRecord {
+                time_unix_nano: 1_700_000_001_000_000_000,
+                body: Some(AnyValue {
+                    value: Some(any_value::Value::StringValue(body.to_owned())),
+                }),
+                ..Default::default()
+            }
+        }
+
+        fn resource_logs(source_id: &str, bodies: &[&str]) -> ResourceLogs {
+            ResourceLogs {
+                resource: Some(Resource {
+                    attributes: vec![
+                        string_kv("service.name", "api"),
+                        string_kv(SOURCE_ID_ATTRIBUTE, source_id),
+                    ],
+                    dropped_attributes_count: 0,
+                    entity_refs: Vec::new(),
+                }),
+                scope_logs: vec![ScopeLogs {
+                    scope: None,
+                    log_records: bodies.iter().map(|body| log(body)).collect(),
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            }
+        }
+
+        fn rows(payload: &[u8]) -> Vec<Value> {
+            payload
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).expect("each line is a row"))
+                .collect()
+        }
+
+        /// Every piece of `plan`, encoded as a request's are: (stamp, body) per row,
+        /// each frame checked against the stamp it is queued under.
+        fn encoded_logs(request: &ExportLogsServiceRequest, plan: &RowPlan) -> Vec<Vec<(u64, String)>> {
+            let source = RowSource::Logs(request);
+            plan.pieces
+                .iter()
+                .map(|piece| {
+                    let encoded = source.encode(&DatasourceNames::defaults(), "org", plan, piece);
+                    let (frames, _) = within_estimate(&piece.estimate, encoded).expect("encode");
+                    frames
+                        .iter()
+                        .flat_map(|frame| {
+                            assert_eq!(frame.retention_days, Some(piece.retention_days));
+                            rows(&frame.payload)
+                        })
+                        .map(|row| {
+                            let stamp = row["retention_days"].as_u64().expect("a stamp");
+                            (stamp, row["body"].as_str().unwrap_or_default().to_owned())
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+
+        fn stamps_of(frames: &[EncodedFrame]) -> BTreeSet<(String, Option<u16>, Option<u64>)> {
+            frames
+                .iter()
+                .flat_map(|frame| {
+                    rows(&frame.payload).into_iter().map(|row| {
+                        (
+                            frame.datasource.clone(),
+                            frame.retention_days,
+                            row["retention_days"].as_u64(),
+                        )
+                    })
+                })
+                .collect()
+        }
+
+        fn every_datasource(stamp: u16) -> BTreeSet<(String, Option<u16>, Option<u64>)> {
+            [
+                "traces",
+                "logs",
+                "metrics_gauge",
+                "metrics_sum",
+                "metrics_histogram",
+                "metrics_exponential_histogram",
+            ]
+            .into_iter()
+            .map(|datasource| (datasource.to_owned(), Some(stamp), Some(u64::from(stamp))))
+            .collect()
+        }
+
+        fn encode_all(source: RowSource<'_>, plan: &RowPlan) -> Vec<EncodedFrame> {
+            plan.pieces
+                .iter()
+                .flat_map(|piece| {
+                    let encoded = source.encode(&DatasourceNames::defaults(), "org", plan, piece);
+                    within_estimate(&piece.estimate, encoded).expect("encode").0
+                })
+                .collect()
+        }
+
+        #[test]
+        fn every_otlp_row_is_stamped_with_the_period_resolved_for_its_source() {
+            let traces = populated_trace_request();
+            let logs = populated_log_request();
+            let metrics = one_of_each_metric_request();
+            let policy = SamplingPolicy::default();
+            let sources = [
+                RowSource::Traces {
+                    request: &traces,
+                    policy: &policy,
+                    mappings: &[],
+                },
+                RowSource::Logs(&logs),
+                RowSource::Metrics(&metrics),
+            ];
+            // The longest and the shortest stamp: the row estimate covers both.
+            for stamp in [800_u16, 3] {
+                let mut written = BTreeSet::new();
+                for source in sources {
+                    let plan = source.plan_stamped("org", u64::MAX, SourceStamps::uniform(stamp));
+                    written.extend(stamps_of(&encode_all(source, &plan)));
+                }
+                assert_eq!(written, every_datasource(stamp));
+            }
+        }
+
+        #[test]
+        fn a_request_with_no_policy_resolved_is_stamped_with_its_signals_default() {
+            let traces = populated_trace_request();
+            let logs = populated_log_request();
+            let metrics = one_of_each_metric_request();
+            let policy = SamplingPolicy::default();
+            let stamps = |source: RowSource<'_>| -> BTreeSet<Option<u64>> {
+                let frames = encode_all(source, &source.plan("org", u64::MAX));
+                stamps_of(&frames).into_iter().map(|row| row.2).collect()
+            };
+            let traces = RowSource::Traces {
+                request: &traces,
+                policy: &policy,
+                mappings: &[],
+            };
+            assert_eq!(stamps(traces), BTreeSet::from([Some(30)]));
+            assert_eq!(stamps(RowSource::Logs(&logs)), BTreeSet::from([Some(30)]));
+            assert_eq!(stamps(RowSource::Metrics(&metrics)), BTreeSet::from([Some(90)]));
+        }
+
+        #[test]
+        fn a_request_naming_several_sources_is_planned_as_a_piece_per_period() {
+            let request = ExportLogsServiceRequest {
+                resource_logs: vec![
+                    resource_logs(SHORT_SOURCE, &["a", "b"]),
+                    resource_logs(OWN_SOURCE, &["c"]),
+                    // Stores nothing, so it starts no piece of its own.
+                    resource_logs(LONG_SOURCE, &[]),
+                    resource_logs(SHORT_SOURCE, &["d"]),
+                    resource_logs("src_unverified", &["e"]),
+                    resource_logs(LONG_SOURCE, &["f"]),
+                ],
+            };
+            let named = named();
+            let plan = RowSource::Logs(&request).plan_stamped(
+                "org",
+                u64::MAX,
+                SourceStamps::new(30, &named),
+            );
+            let row = |stamp: u64, body: &str| (stamp, body.to_owned());
+            assert_eq!(
+                encoded_logs(&request, &plan),
+                vec![
+                    vec![row(7, "a"), row(7, "b")],
+                    vec![row(30, "c")],
+                    vec![row(7, "d")],
+                    // A source the request names but the org does not own keeps its key's period.
+                    vec![row(30, "e")],
+                    vec![row(90, "f")],
+                ]
+            );
+        }
+
+        #[test]
+        fn pieces_split_by_size_keep_the_period_of_their_resource() {
+            let request = ExportLogsServiceRequest {
+                resource_logs: vec![
+                    resource_logs(SHORT_SOURCE, &["a", "b", "c"]),
+                    resource_logs(LONG_SOURCE, &["d", "e"]),
+                ],
+            };
+            let named = named();
+            // A piece of one byte: every row is a piece of its own.
+            let plan = RowSource::Logs(&request).plan_stamped("org", 1, SourceStamps::new(30, &named));
+            let stamps: Vec<Vec<u64>> = encoded_logs(&request, &plan)
+                .into_iter()
+                .map(|piece| piece.into_iter().map(|(stamp, _)| stamp).collect())
+                .collect();
+            assert_eq!(stamps, vec![vec![7], vec![7], vec![7], vec![90], vec![90]]);
+        }
+
+        #[test]
+        fn a_sender_cannot_set_the_period_its_rows_are_stored_for() {
+            let mut logs = populated_log_request();
+            let resource = &mut logs.resource_logs[0];
+            resource
+                .resource
+                .get_or_insert_with(Resource::default)
+                .attributes
+                .push(string_kv("retention_days", "800"));
+            let record = &mut resource.scope_logs[0].log_records[0];
+            record.attributes.push(string_kv("retention_days", "800"));
+            let source = RowSource::Logs(&logs);
+            let frames = encode_all(source, &source.plan_stamped("org", u64::MAX, SourceStamps::uniform(7)));
+            let row = &rows(&frames[0].payload)[0];
+            assert_eq!(row["retention_days"], 7);
+            // What the sender sent under that name stays an attribute, nothing more.
+            assert_eq!(row["resource_attributes"]["retention_days"], "800");
+            assert_eq!(row["log_attributes"]["retention_days"], "800");
+
+            let mut traces = populated_trace_request();
+            let span = &mut traces.resource_spans[0].scope_spans[0].spans[0];
+            span.attributes.push(string_kv("retention_days", "800"));
+            let policy = SamplingPolicy::default();
+            let source = RowSource::Traces {
+                request: &traces,
+                policy: &policy,
+                mappings: &[],
+            };
+            let frames = encode_all(source, &source.plan_stamped("org", u64::MAX, SourceStamps::uniform(7)));
+            let row = &rows(&frames[0].payload)[0];
+            assert_eq!(row["retention_days"], 7);
+            assert_eq!(row["span_attributes"]["retention_days"], "800");
+        }
+
+        fn frame(signal: TelemetrySignal, datasource: &str, lines: &[&str]) -> EncodedFrame {
+            let mut payload = lines.join("\n").into_bytes();
+            payload.push(b'\n');
+            EncodedFrame {
+                routing_key: 0,
+                org_id: "org_replay".to_owned(),
+                signal,
+                destination: ExportDestination::Tinybird,
+                datasource: datasource.to_owned(),
+                // Not written to the WAL: replay has only the rows to go by.
+                retention_days: None,
+                row_count: lines.len(),
+                payload: payload.into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_replayed_frame_reads_its_period_back_from_its_first_row() {
+            let queue_dir = unique_test_dir("wal-replay-stamps");
+            std::fs::create_dir_all(&queue_dir).unwrap();
+            let cfg = segmented_cfg(queue_dir.clone(), 64 * 1024, 4 * 1024);
+            let unstamped = r#"{"body":"an older build's row"}"#;
+            let frames = [
+                frame(TelemetrySignal::Logs, "logs", &[r#"{"body":"a","retention_days":7}"#]),
+                frame(TelemetrySignal::Traces, "traces", &[r#"{"retention_days":550,"span_name":"a"}"#]),
+                // A nested key of that name is not the row's stamp.
+                frame(
+                    TelemetrySignal::Logs,
+                    "logs",
+                    &[r#"{"body":"b","resource_attributes":{"retention_days":"800"}}"#],
+                ),
+                frame(TelemetrySignal::Traces, "traces", &[unstamped]),
+                frame(TelemetrySignal::Metrics, "metrics_sum", &[unstamped]),
+                frame(TelemetrySignal::SessionReplays, "session_replays", &[unstamped]),
+                frame(TelemetrySignal::SessionEvents, "session_events", &[unstamped]),
+                frame(TelemetrySignal::ProductEvents, "product_events", &[unstamped]),
+                frame(TelemetrySignal::Profiles, "profiles", &[unstamped]),
+                frame(TelemetrySignal::AuditTrail, "audit_trail_events", &[unstamped]),
+            ];
+            {
+                let wal = ShardedWal::open(&cfg).expect("open WAL");
+                for frame in &frames {
+                    wal.append(0, frame).await.expect("append");
+                }
+            }
+
+            let wal = ShardedWal::open(&cfg).expect("reopen WAL");
+            let replayed: Vec<(String, Option<u16>)> = wal
+                .replay(0)
+                .await
+                .expect("replay")
+                .into_iter()
+                .map(|frame| (frame.datasource, frame.retention_days))
+                .collect();
+            let expected = [
+                ("logs", Some(7)),
+                ("traces", Some(550)),
+                ("logs", Some(30)),
+                ("traces", Some(30)),
+                ("metrics_sum", Some(90)),
+                ("session_replays", Some(30)),
+                ("session_events", Some(30)),
+                ("product_events", Some(365)),
+                ("profiles", Some(14)),
+                ("audit_trail_events", None),
+            ]
+            .map(|(datasource, stamp)| (datasource.to_owned(), stamp));
+            assert_eq!(replayed, expected);
+            drop(std::fs::remove_dir_all(queue_dir));
+        }
+
+        /// A fake Tinybird, and a pipeline on `queue_dir` that exports to it. The
+        /// worker waits long enough for a request's frames to share a batch.
+        async fn exporting_pipeline(
+            queue_dir: PathBuf,
+        ) -> (TelemetryPipeline, mpsc::UnboundedReceiver<FakeTinybirdImport>) {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = Router::new()
+                .route("/v0/events", post(fake_tinybird_import))
+                .with_state(tx);
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let mut cfg = test_cfg();
+            cfg.endpoint = format!("http://{addr}");
+            cfg.queue_dir = queue_dir;
+            cfg.wal_shards = 1;
+            cfg.batch_max_wait = Duration::from_millis(250);
+            let client = Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            (TelemetryPipeline::new(cfg, client).await.unwrap(), rx)
+        }
+
+        /// The next `/v0/events` bodies holding `row_count` rows between them: each as
+        /// (datasource, the distinct stamps of its rows, its row count).
+        async fn exported(
+            rx: &mut mpsc::UnboundedReceiver<FakeTinybirdImport>,
+            row_count: usize,
+        ) -> Vec<(String, Vec<Option<u64>>, usize)> {
+            let mut bodies = Vec::new();
+            let mut seen = 0;
+            while seen < row_count {
+                let import = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .expect("the fake Tinybird should receive the batch")
+                    .expect("the fake Tinybird channel should stay open");
+                let rows = rows(import.body.as_bytes());
+                seen += rows.len();
+                let stamps: BTreeSet<Option<u64>> =
+                    rows.iter().map(|row| row["retention_days"].as_u64()).collect();
+                bodies.push((import.datasource, stamps.into_iter().collect(), rows.len()));
+            }
+            bodies.sort();
+            bodies
+        }
+
+        #[tokio::test]
+        async fn an_export_batch_holds_the_rows_of_one_period() {
+            let queue_dir = unique_test_dir("export-one-stamp");
+            let (pipeline, mut rx) = exporting_pipeline(queue_dir.clone()).await;
+            let request = ExportLogsServiceRequest {
+                resource_logs: vec![
+                    resource_logs(SHORT_SOURCE, &["a", "b"]),
+                    resource_logs(OWN_SOURCE, &["c"]),
+                    resource_logs(SHORT_SOURCE, &["d"]),
+                    resource_logs(LONG_SOURCE, &["e", "f"]),
+                ],
+            };
+            let named = named();
+            let source = RowSource::Logs(&request);
+            let plan = source.plan_stamped("org", u64::MAX, SourceStamps::new(30, &named));
+            let frames: usize = plan.pieces.len();
+            assert_eq!(frames, 4, "one frame per run of one period");
+            let stats = pipeline
+                .accept_planned("org_stamps", source, ExportDestination::Tinybird, &plan)
+                .await
+                .expect("the request is accepted");
+            assert_eq!(stats.rows, 6);
+
+            // Four frames of one datasource reach Tinybird as one body per period.
+            let logs = |stamp: u64, rows: usize| ("logs".to_owned(), vec![Some(stamp)], rows);
+            assert_eq!(
+                exported(&mut rx, 6).await,
+                vec![logs(7, 3), logs(30, 1), logs(90, 2)]
+            );
+            drop(std::fs::remove_dir_all(queue_dir));
+        }
+
+        #[tokio::test]
+        async fn a_recovered_backlog_exports_in_batches_of_one_period() {
+            let queue_dir = unique_test_dir("replay-one-stamp");
+            std::fs::create_dir_all(&queue_dir).unwrap();
+            let mut cfg = test_cfg();
+            cfg.queue_dir.clone_from(&queue_dir);
+            cfg.wal_shards = 1;
+            let old = r#"{"body":"an older build's row"}"#;
+            {
+                let wal = ShardedWal::open(&cfg).expect("open WAL");
+                for frame in [
+                    frame(TelemetrySignal::Logs, "logs", &[r#"{"body":"a","retention_days":7}"#]),
+                    frame(TelemetrySignal::Logs, "logs", &[old, old]),
+                    frame(TelemetrySignal::Logs, "logs", &[r#"{"body":"b","retention_days":30}"#]),
+                    frame(TelemetrySignal::Logs, "logs", &[r#"{"body":"c","retention_days":7}"#]),
+                    frame(TelemetrySignal::Traces, "traces", &[r#"{"retention_days":7}"#]),
+                ] {
+                    wal.append(0, &frame).await.expect("append");
+                }
+            }
+
+            // A restart: the pipeline replays the lane and exports what it holds.
+            let (_pipeline, mut rx) = exporting_pipeline(queue_dir.clone()).await;
+            assert_eq!(
+                exported(&mut rx, 6).await,
+                vec![
+                    // Rows without the field are stored for the table's own period,
+                    // the logs default, so they travel with the 30-day rows.
+                    ("logs".to_owned(), vec![None, Some(30)], 3),
+                    ("logs".to_owned(), vec![Some(7)], 2),
+                    ("traces".to_owned(), vec![Some(7)], 1),
+                ]
+            );
+            drop(std::fs::remove_dir_all(queue_dir));
+        }
+
+        /// An org's own ClickHouse, recording each insert's settings and rows.
+        async fn fake_clickhouse(
+            State(tx): State<mpsc::UnboundedSender<(HashMap<String, String>, String)>>,
+            Query(query): Query<HashMap<String, String>>,
+            body: Bytes,
+        ) -> StatusCode {
+            drop(tx.send((query, gunzip_text(&body))));
+            StatusCode::OK
+        }
+
+        #[tokio::test]
+        async fn an_orgs_own_clickhouse_is_told_to_skip_the_stamp_it_has_no_column_for() {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let app = Router::new().route("/", post(fake_clickhouse)).with_state(tx);
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            let queue_dir = unique_test_dir("clickhouse-skips-stamp");
+            let mut cfg = test_cfg();
+            cfg.queue_dir.clone_from(&queue_dir);
+            cfg.wal_shards = 1;
+            cfg.batch_max_wait = Duration::from_millis(1);
+            cfg.export_max_attempts = 1;
+            let provider = Arc::new(StaticClickHouseTargetProvider {
+                target: ClickHouseTarget {
+                    endpoint: format!("http://{addr}"),
+                    user: "ingest".to_owned(),
+                    password: String::new(),
+                    database: "maple".to_owned(),
+                },
+            });
+            let client = Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let pipeline = TelemetryPipeline::new_with_clickhouse(cfg, client, Some(provider))
+                .await
+                .unwrap();
+            pipeline
+                .accept_logs_to("org_own", &populated_log_request(), ExportDestination::ClickHouse)
+                .await
+                .unwrap();
+
+            let (query, body) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("the fake ClickHouse should receive the insert")
+                .expect("the fake ClickHouse channel should stay open");
+            // The rows carry the stamp, the insert names no column for it, and the
+            // setting is what lets ClickHouse read past the key.
+            assert_eq!(rows(body.as_bytes())[0]["retention_days"], 30);
+            let insert = query["query"].to_lowercase();
+            assert!(insert.starts_with("insert into logs "), "{insert}");
+            assert!(!insert.contains("retention"), "{insert}");
+            assert_eq!(query["input_format_skip_unknown_fields"], "1");
+            drop(std::fs::remove_dir_all(queue_dir));
+        }
+
+        #[test]
+        fn a_resource_is_stamped_by_the_source_the_gateway_set_on_it() {
+            let named = named();
+            let stamps = SourceStamps::new(30, &named);
+            let resource = |attributes: Vec<KeyValue>| Resource {
+                attributes,
+                dropped_attributes_count: 0,
+                entity_refs: Vec::new(),
+            };
+            let of = |attributes: Vec<KeyValue>| stamps.of(Some(&resource(attributes)));
+            assert_eq!(of(vec![string_kv(SOURCE_ID_ATTRIBUTE, LONG_SOURCE)]), 90);
+            assert_eq!(of(vec![string_kv(SOURCE_ID_ATTRIBUTE, OWN_SOURCE)]), 30);
+            assert_eq!(of(vec![bool_kv(SOURCE_ID_ATTRIBUTE, true)]), 30);
+            assert_eq!(of(vec![string_kv("service.name", SHORT_SOURCE)]), 30);
+            assert_eq!(stamps.of(None), 30);
+            assert!(!stamps.is_uniform());
+            // Sources that all keep what the key's own source keeps need no lookup.
+            let same = [(SHORT_SOURCE.to_owned(), 30)];
+            assert!(SourceStamps::new(30, &same).is_uniform());
         }
     }
 }

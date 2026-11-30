@@ -87,6 +87,8 @@ import {
 	ListLogsResponse,
 	GetLogResponse,
 	ListMetricsResponse,
+	MetricDistributionResponse,
+	MetricExemplarsResponse,
 	MetricsSummaryResponse,
 	InfraPresenceResponse,
 	InfraSurfaceLiteral,
@@ -155,6 +157,7 @@ import {
 	isMissingAwsMetricsHourly,
 	isMissingProductEvents,
 	isMissingServiceEndpointDetails,
+	isMissingServiceIdentityColumns,
 	isMissingServiceMapDbEdgesMinutely,
 } from "@maple/backend/services/warehouse/missing-table"
 import type { QueryEngineDirectError } from "@maple/query-engine/runtime"
@@ -194,6 +197,7 @@ import { makeSearchConsoleReads } from "@maple/backend/queries/search-console-re
 import { makeCostReads } from "@maple/backend/queries/cost-reads"
 import { makeProfileReads } from "@maple/backend/queries/profile-reads"
 import { Database } from "@maple/backend/platform/DatabaseLive"
+import { makeServiceMapCloudflareReads } from "@maple/backend/queries/service-map-cloudflare-reads"
 import { runQueryEngineBatch } from "@/routes/query-engine-batch"
 import { RuntimeAdvisoryCatalog } from "@maple/backend/services/security/RuntimeAdvisoryCatalog"
 import { RuntimeReleaseCatalog } from "@maple/backend/services/security/RuntimeReleaseCatalog"
@@ -220,6 +224,11 @@ const withProductEventsFallback = makeRollupFallback(
 const withAwsMetricsHourlyFallback = makeRollupFallback(
 	isMissingAwsMetricsHourly,
 	"aws_metrics_hourly is absent on this cluster; reading raw AWS metric points. Apply ClickHouse schema to restore the fast path.",
+)
+
+const withServiceIdentityFallback = makeRollupFallback(
+	isMissingServiceIdentityColumns,
+	"service_platforms_hourly predates its service-identity columns on this cluster; the map shows platforms without identities. Apply ClickHouse schema to restore them.",
 )
 
 const withDbEdgesMinutelyFallback = makeRollupFallback(
@@ -310,7 +319,7 @@ const toServicePlatformRow = (row: CH.ServicePlatformsOutput) => {
 							: mapleSdkType === "client"
 								? "web"
 								: "unknown"
-	return {
+	const platformRow = {
 		serviceName: decodeServiceName(row.serviceName),
 		platform,
 		k8sCluster,
@@ -320,6 +329,8 @@ const toServicePlatformRow = (row: CH.ServicePlatformsOutput) => {
 		mapleSdkType,
 		processRuntimeName,
 	}
+	const identity = CH.servicePlatformIdentity(row)
+	return identity === undefined ? platformRow : { ...platformRow, identity }
 }
 
 const toReleaseRow = (row: CH.ReleasesListOutput): ReleaseRow => {
@@ -388,6 +399,7 @@ export const HttpQueryEngineLive = HttpApiBuilder.group(MapleInternalApi, "query
 		const database = yield* Database
 		const cost = makeCostReads({ warehouse, queryEngine, database })
 		const profiles = makeProfileReads({ warehouse, queryEngine })
+		const cloudflareMap = makeServiceMapCloudflareReads({ warehouse, queryEngine, database })
 
 		const dbEdgesWithinBudget = <A, P, E extends QueryEngineDirectError, R>(
 			rollup: (tenant: TenantContext, payload: P) => Effect.Effect<ReadonlyArray<A>, E, R>,
@@ -517,36 +529,9 @@ export const HttpQueryEngineLive = HttpApiBuilder.group(MapleInternalApi, "query
 					serveData(reads.serviceHealthBaseline, ServiceHealthBaselineResponse),
 				)
 				.handle("serviceApdex", serve.rows(Queries.serviceApdex, ServiceApdexResponse))
-				.handle("serviceCloudflareStats", ({ payload }) =>
-					Effect.gen(function* () {
-						const tenant = yield* CurrentTenant.Context
-						// Counters (metrics_sum) + percentiles (metrics_gauge) run
-						// concurrently, then merge by ServiceName. Routed through the org's
-						// configured warehouse exactly like the metric explorer reads these
-						// same `cloudflare.*` metrics — no special ingest pin needed.
-						yield* warehouse.warmRoute(tenant)
-						const [counterRows, latencyRows] = yield* Effect.all(
-							[
-								runQuery(Queries.cloudflareServiceCounters, tenant, payload),
-								runQuery(Queries.cloudflareServiceLatency, tenant, payload),
-							],
-							{ concurrency: 2 },
-						)
-						const latencyByService = new Map(
-							Arr.map(latencyRows, (row) => [row.serviceName, row]),
-						)
-						const data = Arr.map(counterRows, (row) => {
-							const latency = latencyByService.get(row.serviceName)
-							return {
-								serviceName: row.serviceName,
-								requests: row.requests,
-								errorCount: row.errorCount,
-								latencyP99Ms: latency?.latencyP99Ms ?? 0,
-								cpuP99Ms: latency?.cpuP99Ms ?? 0,
-							}
-						})
-						return new ServiceCloudflareStatsResponse({ data })
-					}),
+				.handle(
+					"serviceCloudflareStats",
+					serveData(cloudflareMap.serviceCloudflareStats, ServiceCloudflareStatsResponse),
 				)
 				.handle("servicePlanetScaleStats", ({ payload }) =>
 					Effect.gen(function* () {
@@ -1517,7 +1502,13 @@ export const HttpQueryEngineLive = HttpApiBuilder.group(MapleInternalApi, "query
 									tenant,
 									payload,
 								),
-								runQuery(Queries.servicePlatforms, tenant, payload),
+								withServiceIdentityFallback(
+									(t, pl: typeof payload) => runQuery(Queries.servicePlatforms, t, pl),
+									(t, pl: typeof payload) =>
+										runQuery(Queries.servicePlatformsWithoutIdentity, t, pl),
+									tenant,
+									payload,
+								),
 							],
 							{ concurrency: 4 },
 						)
@@ -1835,6 +1826,11 @@ export const HttpQueryEngineLive = HttpApiBuilder.group(MapleInternalApi, "query
 				.handle("getLog", serve.rows(Queries.getLog, GetLogResponse))
 				.handle("listMetrics", serve.rows(Queries.listMetrics, ListMetricsResponse))
 				.handle("metricsSummary", serve.rows(Queries.metricsSummary, MetricsSummaryResponse))
+				.handle(
+					"metricDistribution",
+					serve.rows(Queries.metricDistribution, MetricDistributionResponse),
+				)
+				.handle("metricExemplars", serve.rows(Queries.metricExemplars, MetricExemplarsResponse))
 				.handle("infraPresence", ({ payload }) =>
 					Effect.gen(function* () {
 						const tenant = yield* CurrentTenant.Context
@@ -2347,6 +2343,7 @@ export const HttpQueryEngineLive = HttpApiBuilder.group(MapleInternalApi, "query
 								newSessions: row?.newSessions ?? 0,
 								bouncedSessions: row?.bouncedSessions ?? 0,
 								identifiedSessions: row?.identifiedSessions ?? 0,
+								unknownHistorySessions: row?.unknownHistorySessions ?? 0,
 								avgDurationMs: row?.avgDurationMs ?? 0,
 								botSessions: row?.botSessions ?? 0,
 							},

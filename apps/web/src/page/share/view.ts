@@ -54,7 +54,8 @@ const shell = (h: H, children: ReadonlyArray<Html>, title?: string): Html =>
 					{
 						href: "https://maple.dev",
 						tone: "muted",
-						className: "flex shrink-0 gap-1.5 whitespace-nowrap text-xs",
+						size: "xs",
+						className: "flex shrink-0 gap-1.5 whitespace-nowrap",
 						attributes: [h.Target("_blank"), h.Rel("noopener noreferrer")],
 					},
 					[
@@ -100,6 +101,8 @@ const errorCard = (h: H, error: ShareError): Html => {
 				"You don't have access to this dashboard",
 				"It's shared with a different organization. Switch organizations and try again.",
 			)
+		case "Forbidden":
+			return centeredCard(h, "Your role can't view this dashboard", error.message)
 		case "RateLimited":
 			return centeredCard(
 				h,

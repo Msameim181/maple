@@ -67,6 +67,7 @@ const INSTALLATION = Schema.decodeSync(VcsInstallation)({
 	suspendedAt: null,
 	ciTracesEnabled: true,
 	auditLogEnabled: true,
+	auditCategories: {},
 	repositoryDiscovery: null,
 	installedByUserId: "user_1",
 	createdAt: 0,
@@ -233,6 +234,32 @@ describe("GithubProvider commits", () => {
 			yield* Effect.gen(function* () {
 				const provider = yield* GithubProvider
 				const exit = yield* Effect.exit(provider.fetchCommit(INSTALLATION, REPO, sha))
+				assert.isTrue(Exit.isFailure(exit))
+			}).pipe(Effect.provide(layer))
+		}),
+	)
+})
+
+describe("GithubProvider workflow job annotations", () => {
+	it.effect("answers no annotations for a check run GitHub no longer has", () =>
+		Effect.gen(function* () {
+			const layer = providerLayer([tokenResponse(), jsonResponse({ message: "Not Found" }, 404)])
+			yield* Effect.gen(function* () {
+				const provider = yield* GithubProvider
+				const annotations = yield* provider.fetchWorkflowJobAnnotations(INSTALLATION, REPO, "991")
+				assert.deepStrictEqual(annotations, [])
+			}).pipe(Effect.provide(layer))
+		}),
+	)
+
+	it.effect("still fails when GitHub refuses for another reason", () =>
+		Effect.gen(function* () {
+			const layer = providerLayer([tokenResponse(), jsonResponse({ message: "Bad credentials" }, 401)])
+			yield* Effect.gen(function* () {
+				const provider = yield* GithubProvider
+				const exit = yield* Effect.exit(
+					provider.fetchWorkflowJobAnnotations(INSTALLATION, REPO, "991"),
+				)
 				assert.isTrue(Exit.isFailure(exit))
 			}).pipe(Effect.provide(layer))
 		}),
@@ -1252,6 +1279,36 @@ describe("GithubProvider hiding earlier review comments", () => {
 			}).pipe(Effect.provide(layer))
 		},
 	)
+
+	it.effect("keeps a newer attempt's comment when an older attempt publishes late", () => {
+		const requests: Array<string> = []
+		const bodies: Array<string> = []
+		const layer = providerLayer(
+			[
+				tokenResponse(),
+				jsonResponse([
+					comment(1, "<!-- maple-pr-review r0 0 -->\n## Maple review", 123456),
+					comment(2, "<!-- maple-pr-review r1 0 -->\n## Maple review", 123456),
+					// A rerun of r1 posted its own comment before attempt 0 published.
+					comment(3, "<!-- maple-pr-review r1 1 -->\nReviewing", 123456),
+				]),
+				jsonResponse({ data: { nodes: [{ id: "IC_1", isMinimized: false }] } }),
+				jsonResponse({ data: { minimizeComment: { minimizedComment: { isMinimized: true } } } }),
+			],
+			requests,
+			bodies,
+		)
+		return Effect.gen(function* () {
+			const provider = yield* GithubProvider
+			const hidden = yield* provider.hideEarlierComments(INSTALLATION, REPO, {
+				number: 612,
+				prefix: "<!-- maple-pr-review ",
+				keep: "<!-- maple-pr-review r1 0 -->",
+			})
+			assert.equal(hidden, 1)
+			assert.deepEqual(JSON.parse(bodies[2]).variables, { ids: ["IC_1"] })
+		}).pipe(Effect.provide(layer))
+	})
 
 	it.effect("reads nothing more when no earlier review is shown", () => {
 		const requests: Array<string> = []

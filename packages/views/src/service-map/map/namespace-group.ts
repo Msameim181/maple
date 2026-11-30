@@ -1,4 +1,9 @@
-import { NS_LABEL_HEIGHT, NS_PADDING_X, NS_PADDING_Y } from "../graph/service-map-utils"
+import {
+	DEFAULT_LAYOUT_CONFIG,
+	NS_LABEL_HEIGHT,
+	NS_PADDING_X,
+	NS_PADDING_Y,
+} from "../graph/service-map-utils"
 import { getValueHue } from "@maple/ui/lib/colors"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { icon } from "../../ui/icon"
@@ -8,13 +13,13 @@ import { flowNode } from "../xyflow/view"
 import type { EffectiveGraph } from "./graph"
 import type { Positions } from "./service-map"
 import { Array as Arr } from "effect"
-import { hstack } from "../../ui/stack"
+import { badge } from "../../ui/display"
 import { typography } from "../../ui/typography"
 
 // The dotted namespace boxes the service map derives from node extents, and their node.
 
 const FALLBACK_NODE_WIDTH = 220
-const FALLBACK_NODE_HEIGHT = 70
+const FALLBACK_NODE_HEIGHT = DEFAULT_LAYOUT_CONFIG.nodeHeight
 
 const nsGroupId = (namespace: string) => `nsgroup:${encodeURIComponent(namespace)}`
 
@@ -27,14 +32,14 @@ const box = <M>(h: HtmlBuilder<M>, label: string, hue: number, onCollapse: M): H
 			h.Style({ "--namespace-hue": String(hue) }),
 		],
 		[
-			hstack(
+			badge(
 				h,
 				{
-					gap: "1.5",
-					align: "center",
-					as: "span",
+					variant: "namespace",
+					size: "xs",
+					weight: "semibold",
 					className:
-						"pointer-events-auto absolute left-2.5 top-2 max-w-[calc(100%-1.25rem)] rounded-md border border-namespace-label-edge bg-namespace-label-fill px-1.5 py-0.5 text-3xs font-semibold uppercase tracking-overline text-namespace-label",
+						"pointer-events-auto absolute left-2.5 top-2 h-auto max-w-[calc(100%-1.25rem)] gap-1.5 px-1.5 py-0.5 sm:h-auto",
 				},
 				[
 					typography(h, { truncate: true }, [label]),

@@ -8,7 +8,6 @@ import {
 	OrganizationProviderError,
 	OrganizationRegionLockedError,
 	OrgId,
-	RoleName,
 	type UserId,
 } from "@maple/domain/http"
 import {
@@ -104,6 +103,7 @@ const PURGE_ORDER: ReadonlyArray<TableName> = [
 	"GcpResources",
 	// Before the connections they point at: a surviving row would keep the cost sync pulling.
 	"CostSources",
+	"CostServiceLinks",
 	// Also removed with their connection, by the foreign key.
 	"CloudSecurityFindings",
 	"CloudSecurityServiceStates",
@@ -112,13 +112,15 @@ const PURGE_ORDER: ReadonlyArray<TableName> = [
 	"ErrorIssueEvents",
 	"ErrorIssueStates",
 	"ErrorIncidents",
-	// The aliases go with the issues they point at.
+	// The aliases go with the issues they point at, and the keys that grouped them.
 	"ErrorIssueFingerprints",
+	"ErrorGroupingKeys",
 	// A `waiting` row left behind is due work: the verification tick scans every org's and
 	// would pick it up on each run, for an issue that is purged below.
 	"ErrorIssueVerifications",
 	"ErrorIssues",
 	"ErrorNotificationPolicies",
+	"ErrorGroupingConfigs",
 	"Actors",
 	"VcsInstallations",
 	"VcsRepositories",
@@ -319,7 +321,7 @@ export interface OrganizationServiceApi {
 	/** Sets the region of an organization created without one, while it is still onboarding. */
 	readonly chooseRegion: (
 		orgId: OrgId,
-		roles: ReadonlyArray<RoleName>,
+		permissions: Policy.Grants,
 		region: MapleRegion,
 	) => Effect.Effect<
 		ChooseOrganizationRegionResponse,
@@ -328,18 +330,14 @@ export interface OrganizationServiceApi {
 	readonly retrieve: (orgId: OrgId) => Effect.Effect<OrganizationInfo, OrganizationProviderError>
 }
 
-/** Fails unless the caller administers the organization; `action` completes "Only admins can ...". */
+/** Fails unless the caller may change the organization's settings. */
 export const requireOrganizationAdmin = Effect.fn("OrganizationService.requireAdmin")(function* (
-	roles: ReadonlyArray<RoleName>,
-	action: string,
+	permissions: Policy.Grants,
 ) {
 	return yield* Policy.check(
-		roles,
+		permissions,
 		"organization:manage",
-		(denial) =>
-			new OrganizationForbiddenError({
-				message: `Only ${Policy.holdersPhrase(denial.required)} can ${action}.`,
-			}),
+		(denial) => new OrganizationForbiddenError({ message: denial.message }),
 	)
 })
 
@@ -419,11 +417,11 @@ export class OrganizationService extends Context.Service<OrganizationService, Or
 
 			const chooseRegion = Effect.fn("OrganizationService.chooseRegion")(function* (
 				orgId: OrgId,
-				roles: ReadonlyArray<RoleName>,
+				permissions: Policy.Grants,
 				region: MapleRegion,
 			) {
 				yield* Effect.annotateCurrentSpan({ orgId, "maple.org_region": region })
-				yield* requireOrganizationAdmin(roles, "choose the data region")
+				yield* requireOrganizationAdmin(permissions)
 				const clerk = clerkClient()
 				if (Option.isNone(clerk)) {
 					return yield* new OrganizationProviderError({
@@ -448,7 +446,7 @@ export class OrganizationService extends Context.Service<OrganizationService, Or
 					})
 				}
 				const customer = yield* autumn
-					.getOrCreateCustomer(ownBillingCustomer(orgId), { expand: [] })
+					.getOrCreateCustomer(ownBillingCustomer(orgId), { expand: ["trials_used"] })
 					.pipe(Effect.mapError((error) => toProviderError(error)))
 				if (customer.statusCode !== 200) {
 					return yield* new OrganizationProviderError({

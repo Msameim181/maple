@@ -85,7 +85,8 @@ const selectedRow = (h: H, model: NotifyView, tier: Tier, destination: AlertDest
 			h,
 			{
 				label: `Stop notifying ${primary}`,
-				className: "-my-1 shrink-0 text-muted-foreground",
+				variant: "ghost-muted",
+				className: "-my-1 shrink-0",
 				attributes: [h.OnClick(Message.ClickedRemoveDestination({ tier, id: destination.id }))],
 			},
 			[icon(h, "XmarkIcon")],
@@ -132,7 +133,7 @@ const menuEntries = (
 						}),
 					},
 				]
-	const chat = Arr.flatMap(connectors, (connector): ReadonlyArray<MenuView.MenuItemEntry> => {
+	const chat = Arr.flatMap(connectors, (connector): ReadonlyArray<MenuView.MenuEntry> => {
 		const mark = logo(h, model, "chat", connector.id, "flex shrink-0")
 		if (connector.workspaces.length > 0)
 			return Arr.map(connector.workspaces, (workspace) => ({
@@ -153,7 +154,8 @@ const menuEntries = (
 				],
 			}))
 		if (!connector.available || connector.id === "discord") return []
-		return [
+		// Connecting installs the workspace, which needs `integrations:manage` too.
+		return gatedEntries(model, "integrations:manage", [
 			{
 				_tag: "Item",
 				value: `connect:${connector.id}`,
@@ -164,7 +166,7 @@ const menuEntries = (
 					typography(h, { size: "xs", tone: "muted" }, ["Connect"]),
 				],
 			},
-		]
+		])
 	})
 	const created: ReadonlyArray<MenuView.MenuItemEntry> = Arr.map(newTypes, (type) => ({
 		_tag: "Item",
@@ -274,7 +276,7 @@ export const destinationList = (
 	const available = Arr.filter(destinations, (d) => !ids.includes(d.id))
 	const unresolved = Arr.filter(ids, (id) => !Arr.some(destinations, (d) => d.id === id))
 	const canAdd = available.length > 0 || canManageAlerts(model)
-	return panel(h, { className: "divide-y divide-border-subtle border-border-subtle" }, [
+	return panel(h, { edge: "subtle", divided: true }, [
 		...Arr.map(selected, (destination) => selectedRow(h, model, tier, destination)),
 		...Arr.map(unresolved, (id) => unresolvedRow(h, tier, id)),
 		...(selected.length === 0 && unresolved.length === 0
@@ -303,7 +305,8 @@ const unresolvedRow = (h: H, tier: Tier, id: AlertDestinationId): Html =>
 			h,
 			{
 				label: "Stop notifying this unavailable destination",
-				className: "-my-1 shrink-0 text-muted-foreground",
+				variant: "ghost-muted",
+				className: "-my-1 shrink-0",
 				attributes: [h.OnClick(Message.ClickedRemoveDestination({ tier, id }))],
 			},
 			[icon(h, "XmarkIcon")],

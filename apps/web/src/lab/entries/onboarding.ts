@@ -1,6 +1,7 @@
 import { CatalogPlan, CatalogPlanItem, CatalogPlanItemPrice } from "@maple/domain/http"
-import { Effect, Schema, String as Str } from "effect"
-import { Command, Submodel } from "foldkit"
+import { Array as Arr, Effect, Record as Rec, Schema, String as Str } from "effect"
+import type { SignalPresences } from "@maple/views/data/signal-presence"
+import { AsyncData, Command, Submodel } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import * as CreateOrg from "../../page/onboarding/create-org"
 import * as CreateOrgView from "../../page/onboarding/create-org-view"
@@ -19,10 +20,13 @@ import * as QuickStart from "../../page/onboarding/quick-start"
 import { ConnectMessage, SETUP_LINK_COPY } from "../../page/onboarding/quick-start-connect"
 import { DEFAULT_QUICK_START_STATE, STEP_IDS } from "../../page/onboarding/quick-start-state"
 import { ready, TeamMessage, updateTeam } from "../../page/onboarding/quick-start-team"
+import * as AgentHandoff from "../../page/kit/agent-handoff"
+import { LabAgentState, labAgentRun, labHandoff } from "../onboarding-agent-fixture"
 
 // `/lab/onboarding`: the real quick-start screen with a sample catalog; checkout, rename and invites are
 // simulated and nothing is saved. `?step=stack` opens a later step (`org` is the create-org screen,
-// `region` the region step), Restart starts over.
+// `region` the region step), Restart starts over. `&agent=waiting|progress|completed|expired` seeds the
+// connect step's agent progress; Copy prompt there uses a sample handoff code.
 
 const meteredItem = (
 	featureId: string,
@@ -79,6 +83,7 @@ export const Message = defineMessageUnion({
 	ClickedRestart: {},
 	SimulatedTeamOperation: { message: TeamMessage },
 	GotCreateOrgMessage: { message: CreateOrg.Message },
+	ClickedSimulateArrival: {},
 })
 export type Message = typeof Message.Type
 
@@ -89,21 +94,30 @@ const SAMPLE_ORG: CreateOrg.Model = {
 	name: "Acme",
 	suggestedFrom: "acme.com",
 	region: "us",
-	isCreating: false,
+	phase: CreateOrg.Phase.Idle(),
 	errorMessage: null,
 	invitations: [],
-	joiningId: null,
-	openingId: null,
-	createdOrgId: null,
 	invitationsError: null,
 }
 
 const quickStartStep = (step: LabStep): (typeof STEP_IDS)[number] =>
 	step === "org" || step === "region" ? "plan" : step
 
-export const init = (step: LabStep, run = 0): Model => ({
+const withAgentRun = (quickStart: QuickStart.Model, agent: LabAgentState): QuickStart.Model => ({
+	...quickStart,
+	connect: {
+		...quickStart.connect,
+		agent: {
+			...quickStart.connect.agent,
+			run: agent === "none" || agent === "control" ? null : labAgentRun(agent),
+			arm: agent === "control" ? "control" : "handoff",
+		},
+	},
+})
+
+export const init = (step: LabStep, run = 0, agent: LabAgentState = "none"): Model => ({
 	quickStart: {
-		...QuickStart.init("lab-onboarding").model,
+		...withAgentRun(QuickStart.init("lab-onboarding").model, agent),
 		state: { ...DEFAULT_QUICK_START_STATE, activeStep: quickStartStep(step) },
 		team: ready("Acme", [], true, null),
 	},
@@ -164,6 +178,49 @@ const copyStep = (model: Model, snippet: string, message: CopyButton.Message): R
 	}
 }
 
+/**
+ * The agent prompt with a sample handoff: the clipboard's own Commands run for real; the mint, run
+ * reads and analytics, which need the API, do not.
+ */
+const agentStep = (model: Model, message: AgentHandoff.Message): Return => {
+	const connect = model.quickStart.connect
+	const handled =
+		message._tag !== "ClickedCopyPrompt"
+			? message
+			: connect.agent.arm === "control"
+				? AgentHandoff.Message.SkippedMint({
+						publicKey: message.publicKey,
+						clipboard: "not_attempted",
+					})
+				: AgentHandoff.Message.SucceededMint({
+						publicKey: message.publicKey,
+						handoff: labHandoff(),
+						clipboard: "not_attempted",
+					})
+	const next = AgentHandoff.update(connect.agent, handled)
+	const copy =
+		handled._tag === "SucceededMint" || handled._tag === "SkippedMint"
+			? CopyButton.Message.ClickedCopy({ text: next.model.copiedPrompt ?? "" })
+			: handled._tag === "GotCopyMessage"
+				? handled.message
+				: null
+	return {
+		model: withQuickStart(model, { ...model.quickStart, connect: { ...connect, agent: next.model } }),
+		commands:
+			copy === null
+				? []
+				: Command.mapMessages(CopyButton.update(connect.agent.copy, copy).commands ?? [], (child) =>
+						Message.GotStepMessage({
+							message: QuickStart.Message.GotConnectMessage({
+								message: ConnectMessage.GotAgentMessage({
+									message: AgentHandoff.Message.GotCopyMessage({ message: child }),
+								}),
+							}),
+						}),
+					),
+	}
+}
+
 /** The screen's own update, minus its saves, analytics and navigation; a sample plan's checkout just succeeds. */
 const stepMessage = (model: Model, message: QuickStart.Message): Return => {
 	switch (message._tag) {
@@ -177,6 +234,7 @@ const stepMessage = (model: Model, message: QuickStart.Message): Return => {
 					SETUP_LINK_COPY,
 					CopyButton.Message.ClickedCopy({ text: "https://app.maple.dev/quick-start" }),
 				)
+			if (message.message._tag === "GotAgentMessage") return agentStep(model, message.message.message)
 			return message.message._tag === "GotSnippetCopyMessage"
 				? copyStep(model, message.message.snippet, message.message.message)
 				: { model: screenStep(model, message) }
@@ -198,7 +256,27 @@ export const update = (model: Model, message: Message): Return =>
 		ClickedRestart: () => ({ model: init("org", model.run + 1) }),
 		SimulatedTeamOperation: ({ message: child }) => teamStep(model, child),
 		GotCreateOrgMessage: ({ message: child }) => createOrgStep(model, child),
+		ClickedSimulateArrival: () => simulateArrival(model),
 	})
+
+/** The live step's "first data arrived" moment, on demand: one more signal turns present per click. */
+const ARRIVAL_ORDER = ["traces", "logs", "metrics", "sessions"] as const
+const simulateArrival = (model: Model): Return => {
+	const connect = model.quickStart.connect
+	const current: SignalPresences = AsyncData.getOrElse(connect.presence, (): SignalPresences => ({}))
+	const present = Arr.filter(ARRIVAL_ORDER, (signal) => current[signal]?.status === "present").length
+	// The first click lands three signals together, so their stagger shows; later clicks add one.
+	const next = present === 0 ? ARRIVAL_ORDER.slice(0, 3) : ARRIVAL_ORDER.slice(0, present + 1)
+	const presence = Rec.fromEntries(
+		Arr.map(next, (signal) => [signal, { status: "present" as const, lastSeenMs: Date.now() }] as const),
+	)
+	return {
+		model: withQuickStart(model, {
+			...model.quickStart,
+			connect: { ...connect, presence: AsyncData.Success({ data: presence }) },
+		}),
+	}
+}
 
 /** The create-org form's own edits; sending it moves on to the region step, nothing is created. */
 const createOrgStep = (model: Model, message: CreateOrg.Message): Return => {
@@ -227,7 +305,7 @@ const createOrgStep = (model: Model, message: CreateOrg.Message): Return => {
 }
 
 const plansView = Submodel.defineView<null, PricingCards.Message>((_, h) =>
-	h.div([h.Class("space-y-6")], [PricingCardsView.planCards(h, PLANS, null), compliance(h)]),
+	h.div([h.Class("space-y-6")], [PricingCardsView.planCards(h, PLANS, null, "Trial"), compliance(h)]),
 )
 
 const complete = (h: HtmlBuilder<Message>): Html =>
@@ -264,6 +342,7 @@ const stepView = Submodel.defineView<Model, QuickStart.Message>(
 			planStep: QuickStartTeamView.planStep(
 				h,
 				false,
+				"Trial",
 				h.submodel({
 					slotId: "lab-onboarding-plans",
 					model: null,
@@ -297,6 +376,24 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Html =>
 							view: stepView,
 							toParentMessage: (message) => Message.GotStepMessage({ message }),
 						}),
+						...(model.quickStart.state?.activeStep === "live"
+							? [
+									h.div(
+										[h.Class("fixed bottom-4 left-4 z-50")],
+										[
+											button(
+												h,
+												{
+													size: "sm",
+													variant: "outline",
+													attributes: [h.OnClick(Message.ClickedSimulateArrival())],
+												},
+												["Simulate data arriving"],
+											),
+										],
+									),
+								]
+							: []),
 					],
 				)
 
@@ -306,11 +403,20 @@ const initialStep = (search: string): LabStep =>
 		step._tag === "Some" ? step.value : "org",
 	)
 
+/** `&agent=progress` seeds the connect step's agent run. */
+const initialAgent = (search: string): LabAgentState =>
+	Schema.decodeUnknownOption(LabAgentState)(new URLSearchParams(search).get("agent")).pipe((agent) =>
+		agent._tag === "Some" ? agent.value : "none",
+	)
+
 export const lab = defineLabWithFlags("Onboarding", {
 	Model,
-	Flags: Schema.Struct({ step: Step }),
-	flags: Effect.sync(() => ({ step: initialStep(window.location.search) })),
-	init: (flags) => ({ model: init(flags.step) }),
+	Flags: Schema.Struct({ step: Step, agent: LabAgentState }),
+	flags: Effect.sync(() => ({
+		step: initialStep(window.location.search),
+		agent: initialAgent(window.location.search),
+	})),
+	init: (flags) => ({ model: init(flags.step, 0, flags.agent) }),
 	update,
 	view,
 })

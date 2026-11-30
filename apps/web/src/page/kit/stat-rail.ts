@@ -27,6 +27,8 @@ export const statRail = <M>(
 		isBusy?: boolean
 		/** Edge to edge under a page header: square, ruled below only, like the hub's metric strip. */
 		isFlush?: boolean
+		/** Tiles pad to `--page-gutter`, so their text lines up with the page header above. */
+		isOnPageGutter?: boolean
 	}>,
 	children: ReadonlyArray<Html>,
 ): Html =>
@@ -38,6 +40,7 @@ export const statRail = <M>(
 					"grid grid-cols-2 divide-x divide-y divide-border md:divide-y-0",
 					options.isFlush === true ? "border-b border-border" : "rounded-md border bg-card",
 					COLUMNS_CLASS.get(options.columns ?? 4),
+					options.isOnPageGutter === true && "[&>*]:px-(--page-gutter)",
 					options.className,
 				),
 			),
@@ -106,13 +109,11 @@ export const statRailItem = <M>(h: HtmlBuilder<M>, options: StatRailItemOptions<
 		options.action ??
 		(options.delta === undefined || options.delta === ""
 			? undefined
-			: h.span(
-					[h.Class("shrink-0 font-mono text-3xs tabular-nums text-foreground-subtle")],
-					[options.delta],
-				))
+			: h.span([h.Class("shrink-0 text-3xs tabular-nums text-foreground-subtle")], [options.delta]))
 	const body = [
 		h.div(
-			[h.Class("flex items-baseline justify-between gap-3")],
+			// A narrow tile (a phone's 3-up rail) wraps the delta under the label instead of cutting the label to "E…".
+			[h.Class("flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1")],
 			[
 				// The hint stays beside its label when a delta takes the corner.
 				h.span(

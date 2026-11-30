@@ -7,11 +7,11 @@ navLabel: "Effect"
 sdk: "effect"
 ---
 
-`@maple-dev/effect-sdk` is Maple's SDK for Effect applications. It runs on Node.js, Bun, Deno, browsers and Cloudflare Workers, and provides an Effect Layer that sets up OpenTelemetry traces, logs and metrics, fills in resource attributes from the runtime, and sends everything to Maple's ingest for your region. In most setups an ingest key from **Settings → Ingestion** is the only configuration it needs.
+`@maple-dev/effect-sdk` is Maple's SDK for Effect applications. It runs on Node.js, Bun, Deno, browsers and Cloudflare Workers. It provides an Effect Layer that sets up OpenTelemetry traces, logs and metrics, fills in resource attributes from the runtime and sends everything to Maple's ingest for your region. In most setups an ingest key from **Settings → Ingestion** is the only configuration it needs.
 
 ## Install
 
-For Effect 4 (`effect` 4.0.0 or later):
+For Effect 4 (`effect` 4.1.6 or later):
 
 ```bash
 npm install @maple-dev/effect-sdk effect
@@ -84,6 +84,8 @@ Options for `Maple.layer()` on the server and browser entry points, and for `mak
 | `replay`                      | `ClientReplayConfig`              | browser            | Session replay settings. See [Session Replay & Sessions](/docs/sdks/effect-client#session-replay-and-sessions)                                                                                                    |
 | `emitSessionMeta`             | `boolean`                         | browser            | Post session metadata rows for sessions without a recording. Default `true`                                                                                                                                       |
 | `maxBatchSize`                | `number`                          | server, browser    | Max telemetry items per export batch                                                                                                                                                                              |
+| `maxQueueSize`                | `number`                          | server, browser    | Spans and log records held for export, per signal, before new ones are dropped. Default `2048`, or `maxBatchSize` if larger                                                                                       |
+| `onDrop`                      | `(drop: ExportDrop) => void`      | server, browser    | Called with `{ signal, count, total }` when a full queue drops telemetry. Without it the SDK warns on `console` at 1, 10, 100, ... dropped                                                                        |
 | `loggerExportInterval`        | `Duration.Input`                  | server, browser    | Export interval for logs                                                                                                                                                                                          |
 | `metricsExportInterval`       | `Duration.Input`                  | server, browser    | Export interval for metrics                                                                                                                                                                                       |
 | `tracerExportInterval`        | `Duration.Input`                  | server, browser    | Export interval for traces                                                                                                                                                                                        |
@@ -107,7 +109,11 @@ const TracerLive = Maple.layer({
 })
 ```
 
-A dropped subtree starts unsampled. Outgoing HTTP calls under it send `traceparent` with the sampled flag off, so downstream services that honour the flag drop their part of the trace too. Errors inside the subtree never reach error tracking, so keep real work (processing a job the poll found) outside the dropped span, or drop only the empty polls with `dropSpan`. Effect's span levels give the same result without a Maple option: `Effect.withSpan("JobQueue.poll", { level: "Debug" })` with `Tracer.MinimumTraceLevel` set to `"Info"`.
+A dropped subtree starts unsampled. Outgoing HTTP calls under it send `traceparent` with the sampled flag off, so downstream services that honor the flag drop their part of the trace too.
+
+Errors inside the subtree never reach error tracking. Keep real work (processing a job the poll found) outside the dropped span, or drop only the empty polls with `dropSpan`.
+
+Effect's span levels give the same result without a Maple option: `Effect.withSpan("JobQueue.poll", { level: "Debug" })` with `Tracer.MinimumTraceLevel` set to `"Info"`.
 
 ### Expected failures
 

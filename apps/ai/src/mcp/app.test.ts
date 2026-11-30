@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "@effect/vitest"
+import * as Policy from "@maple/domain/policy"
 import { AuthorizationUnavailableError, OrgId, UserId } from "@maple/domain/http"
 import { INVESTIGATION_READ_FAMILIES } from "@maple/domain/http/v2"
 import {
@@ -15,6 +16,7 @@ import {
 } from "effect"
 import { HttpRouter } from "effect/http"
 import { Env } from "@maple/backend/platform/Env"
+import { EdgeCacheServiceLive } from "@maple/backend/platform/CacheBackendLive"
 import { cleanupTestDbs, createTestDb, type TestDb } from "@maple/backend/testing/test-pglite"
 import { ErrorActorsService } from "@maple/backend/services/errors/ErrorActorsService"
 import { ApiKeysService } from "@maple/backend/services/org/ApiKeysService"
@@ -96,7 +98,11 @@ const testConfig = () =>
 describe("MCP HTTP authorization", () => {
 	it("challenges unauthenticated clients before MCP initialization", async () => {
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -147,7 +153,11 @@ describe("MCP HTTP authorization", () => {
 			headers: Record<string, string>,
 		) => {
 			const db = createTestDb(createdDbs)
-			const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+			const base = Layer.mergeAll(
+				db.layer,
+				Env.layer.pipe(Layer.provide(testConfig())),
+				EdgeCacheServiceLive,
+			)
 			const services = Layer.mergeAll(
 				ApiKeysService.layer,
 				ErrorActorsService.layer,
@@ -211,7 +221,11 @@ describe("MCP HTTP authorization", () => {
 
 	it("accepts an audience-bound OAuth key behind a forwarded HTTPS proxy", async () => {
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		let executedOrgId: string | undefined
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
@@ -331,7 +345,11 @@ describe("MCP HTTP authorization", () => {
 		// before parsing the body, and a client that reads 400 as "wrong transport"
 		// retries over SSE and gets 405 from a POST-only route, so it never connects.
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -413,7 +431,11 @@ describe("MCP HTTP authorization", () => {
 		// half of them. Maple's transport is stateless: it issues no session id, and
 		// serves a request that carries a stale one anyway.
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -534,7 +556,11 @@ describe("MCP HTTP authorization", () => {
 
 	it("refuses an over-budget credential with 429 and Retry-After", async () => {
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const limitedKeys: string[] = []
 		let executed = false
 		const services = Layer.mergeAll(
@@ -607,7 +633,11 @@ describe("MCP HTTP authorization", () => {
 		// on behalf of a different request") — ~10 MCP calls a day, each opaque to
 		// the client. An unreadable body is a request we can still answer.
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -662,7 +692,11 @@ describe("MCP HTTP authorization", () => {
 		// catalog was ~40% of a cold `initialize`. The server only reports `tools` once one is
 		// registered, so the transport has to state it, or clients would never list them.
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -743,9 +777,13 @@ describe("MCP HTTP authorization", () => {
 })
 
 describe("MCP tools/list per credential", () => {
-	it("hides write tools from a read-only key and all but the dashboard tools from an analyst, in the isolate that shows them to a full key", async () => {
+	it("hides from each credential the tools its key or permissions refuse, in the isolate that shows them to a full key", async () => {
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -755,7 +793,7 @@ describe("MCP tools/list per credential", () => {
 		).pipe(Layer.provideMerge(base))
 		const orgId = Schema.decodeSync(OrgId)("org_test")
 		const userId = Schema.decodeSync(UserId)("user_test")
-		const [full, readOnly, analyst] = await Effect.runPromise(
+		const [full, readOnly, analyst, member, telemetryOnly] = await Effect.runPromise(
 			Effect.gen(function* () {
 				const apiKeys = yield* ApiKeysService
 				return [
@@ -768,6 +806,20 @@ describe("MCP tools/list per credential", () => {
 					yield* apiKeys.create(orgId, userId, {
 						name: "Analyst's key",
 						metadataJson: { source: "maple_cli", roles: ["org:analyst"], deviceName: "laptop" },
+					}),
+					yield* apiKeys.create(orgId, userId, {
+						name: "Member's key",
+						metadataJson: { source: "maple_cli", roles: ["org:member"], deviceName: "laptop" },
+					}),
+					// A custom role's permissions are pinned on the key as codes.
+					yield* apiKeys.create(orgId, userId, {
+						name: "Custom role's key",
+						metadataJson: {
+							source: "maple_cli",
+							roles: ["org:custom"],
+							permissions: [...Policy.encodePermissions(["telemetry:read"])],
+							deviceName: "laptop",
+						},
 					}),
 				] as const
 			}).pipe(Effect.provide(services)),
@@ -798,6 +850,8 @@ describe("MCP tools/list per credential", () => {
 				dashboard: names.includes("create_dashboard"),
 				read: names.includes("inspect_trace"),
 				feedback: names.includes("send_maple_feedback"),
+				acknowledge: names.includes("acknowledge_alert_incident"),
+				sql: names.includes("run_sql"),
 			}
 		}
 		try {
@@ -807,6 +861,8 @@ describe("MCP tools/list per credential", () => {
 				dashboard: true,
 				read: true,
 				feedback: true,
+				acknowledge: true,
+				sql: true,
 			})
 			expect(await listFor(readOnly.secret)).toEqual({
 				status: 200,
@@ -814,6 +870,8 @@ describe("MCP tools/list per credential", () => {
 				dashboard: false,
 				read: true,
 				feedback: true,
+				acknowledge: false,
+				sql: true,
 			})
 			// An analyst builds dashboards and operates nothing else.
 			expect(await listFor(analyst.secret)).toEqual({
@@ -822,6 +880,28 @@ describe("MCP tools/list per credential", () => {
 				dashboard: true,
 				read: true,
 				feedback: true,
+				acknowledge: false,
+				sql: true,
+			})
+			// A member responds to incidents, and sets up no alerting.
+			expect(await listFor(member.secret)).toEqual({
+				status: 200,
+				write: false,
+				dashboard: true,
+				read: true,
+				feedback: true,
+				acknowledge: true,
+				sql: true,
+			})
+			// A custom role that only reads telemetry sees the read tools and changes nothing.
+			expect(await listFor(telemetryOnly.secret)).toEqual({
+				status: 200,
+				write: false,
+				dashboard: false,
+				read: true,
+				feedback: true,
+				acknowledge: false,
+				sql: false,
 			})
 		} finally {
 			await dispose()
@@ -833,7 +913,11 @@ describe("MCP retired tool names", () => {
 	it("run as the tool that replaced them, with what the old name stood for", async () => {
 		const calls: Array<{ readonly name: string; readonly input: unknown }> = []
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -908,7 +992,11 @@ describe("MCP retired tool names", () => {
 describe("MCP data sources per org", () => {
 	it("lists the data source tools and names them in the instructions only for an org with data sources", async () => {
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -1005,7 +1093,11 @@ const ToolCallBody = Schema.Struct({
 describe("MCP tool call deadline", () => {
 	const setup = async (execute: McpToolExecutorApi["execute"]) => {
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,
@@ -1143,7 +1235,11 @@ describe("MCP server spans", () => {
 			},
 		})
 		const db = createTestDb(createdDbs)
-		const base = Layer.mergeAll(db.layer, Env.layer.pipe(Layer.provide(testConfig())))
+		const base = Layer.mergeAll(
+			db.layer,
+			Env.layer.pipe(Layer.provide(testConfig())),
+			EdgeCacheServiceLive,
+		)
 		const services = Layer.mergeAll(
 			ApiKeysService.layer,
 			ErrorActorsService.layer,

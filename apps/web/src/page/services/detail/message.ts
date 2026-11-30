@@ -3,6 +3,7 @@ import { ChartEnvMessages } from "@maple/views/charts/chart-env"
 import { RequestMode } from "@maple/views/data/keyed"
 import * as Policy from "@maple/domain/policy"
 import { V2UptimeMonitor } from "@maple/domain/http/v2"
+import { ServiceSourceMaps } from "../../kit/source-maps"
 import { Schema } from "effect"
 import { defineMessageUnion } from "foldkit/message"
 import * as Chart from "@maple/views/charts/chart"
@@ -38,6 +39,8 @@ export const RetryTarget = Schema.Literals([
 	"ApiOverview",
 	"StatusBreakdown",
 	"Profile",
+	"Issues",
+	"Deploys",
 ])
 export type RetryTarget = typeof RetryTarget.Type
 
@@ -63,6 +66,7 @@ export const Message = defineMessageUnion({
 		...result(Schema.Array(V2UptimeMonitor)),
 		grants: Schema.Array(Policy.PermissionName),
 	},
+	CompletedFetchSourceMaps: result(ServiceSourceMaps),
 	CompletedFetchWorkloads: result(Schema.Array(Workload)),
 	CompletedFetchRuntimes: result(Schema.Array(ServiceRuntime)),
 	CompletedFetchDependencies: result(DependencyBundle),
@@ -90,6 +94,7 @@ export const Message = defineMessageUnion({
 	ClickedEndpoint: { spanName: Schema.String },
 	ClickedEndpointFilter: { filter: Schema.Literals(ENDPOINT_FILTERS) },
 	ChangedEndpointQuery: { value: Schema.String },
+	ClickedClearEndpointFilters: {},
 	GotEndpointPeekMessage: { message: EndpointPeek.Message },
 	/** A deploy row or the callout: its drawer (`?deploy=`). */
 	ClickedDeploy: { sha: Schema.String, environment: Schema.String },

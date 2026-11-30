@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import * as Policy from "@maple/domain/policy"
 import * as PG from "@maple-dev/effect-orm/postgres"
 import type { MapleDb } from "@maple/db/client"
 import {
@@ -930,7 +931,7 @@ export class DirectoryService extends Context.Service<DirectoryService>()(
 					yield* (
 						next === null
 							? revocation.revokeMembership(tenant.orgId, userId)
-							: revocation.demoteMembership(tenant.orgId, userId, [asRole(next)])
+							: revocation.demoteMembership(tenant.orgId, userId, Policy.grantsOf([next]))
 					).pipe(Effect.mapError(persistence))
 					return new DirectoryOkResponse({ ok: true })
 				})

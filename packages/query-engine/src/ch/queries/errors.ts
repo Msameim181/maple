@@ -1363,6 +1363,7 @@ export interface ErrorFingerprintsOpts {
 
 export interface ErrorFingerprintsOutput {
 	readonly fingerprintHash: string
+	readonly lastSeen: DateTime.Utc
 }
 
 /**
@@ -1370,12 +1371,15 @@ export interface ErrorFingerprintsOutput {
  * window. Backs the issue list's deployment-environment filter: the Postgres
  * `error_issues` rows carry no environment (a fingerprint spans environments),
  * so the filter intersects against the fingerprints the warehouse actually
- * observed in the selected environment.
+ * observed in the selected environment. Ranked by when each was last seen in
+ * that environment, so a truncated set keeps the fingerprints most recently seen
+ * there; the list sorts by last seen in any environment, which can differ.
  */
 export function errorFingerprintsQuery(opts: ErrorFingerprintsOpts) {
 	return from(Datasources.errorEventsByTime)
 		.select(($) => ({
 			fingerprintHash: CH.toString_($.FingerprintHash),
+			lastSeen: CH.max_($.Timestamp),
 		}))
 		.where(($) => [
 			$.OrgId.eq(orgIdParam),
@@ -1389,6 +1393,7 @@ export function errorFingerprintsQuery(opts: ErrorFingerprintsOpts) {
 				: undefined,
 		])
 		.groupBy("fingerprintHash")
+		.orderBy(["lastSeen", "desc"], ["fingerprintHash", "asc"])
 		.limit(opts.limit ?? 1000)
 		.format("JSON")
 }
@@ -1431,7 +1436,10 @@ export interface ErrorIssueSampleTracesOutput {
 	readonly durationMicros: number
 }
 
-export function errorIssueSampleTracesQuery(opts: IssueFingerprintsOpts & { limit?: number }) {
+/** `withUserId: false` projects an empty user for a cluster without migration 0057's `UserId`. */
+export function errorIssueSampleTracesQuery(
+	opts: IssueFingerprintsOpts & { limit?: number; withUserId?: boolean },
+) {
 	return from(Datasources.errorEvents)
 		.select(($) => ({
 			traceId: $.TraceId,
@@ -1440,6 +1448,9 @@ export function errorIssueSampleTracesQuery(opts: IssueFingerprintsOpts & { limi
 			timestamp: $.Timestamp,
 			exceptionMessage: $.ExceptionMessage,
 			durationMicros: CH.intDiv($.Duration, 1000),
+			deploymentEnv: $.DeploymentEnv,
+			serviceVersion: $.ServiceVersion,
+			userId: opts.withUserId === false ? CH.lit("") : $.UserId,
 		}))
 		.where(($) => [
 			$.OrgId.eq(orgIdParam),
@@ -1449,6 +1460,31 @@ export function errorIssueSampleTracesQuery(opts: IssueFingerprintsOpts & { limi
 		])
 		.orderBy(["timestamp", "desc"])
 		.limit(opts.limit ?? 25)
+		.format("JSON")
+}
+
+/** The newest occurrence in the window that carried a stack trace: the issue page's full trace. */
+export function errorIssueLatestStacktraceQuery(opts: IssueFingerprintsOpts) {
+	return from(Datasources.errorEvents)
+		.select(($) => ({
+			timestamp: $.Timestamp,
+			stacktrace: $.ExceptionStacktrace,
+			// The span behind it, read for the exception event's debug ids, and the release a map can match.
+			serviceName: $.ServiceName,
+			serviceVersion: $.ServiceVersion,
+			// Plain strings: an occurrence can carry no trace or span, and ClickHouse returns ''.
+			traceId: CH.toString_($.TraceId),
+			spanId: CH.toString_($.SpanId),
+		}))
+		.where(($) => [
+			$.OrgId.eq(orgIdParam),
+			fingerprintHashIn($.FingerprintHash, opts.fingerprintHashes),
+			$.Timestamp.gte(utcSecondsParam("startTime")),
+			$.Timestamp.lte(utcSecondsParam("endTime")),
+			$.ExceptionStacktrace.neq(""),
+		])
+		.orderBy(["timestamp", "desc"])
+		.limit(1)
 		.format("JSON")
 }
 
@@ -1771,6 +1807,75 @@ export function errorsWindowTotalsQuery(opts: Omit<ErrorsByTypeOpts, "limit" | "
 						CH.inList($.ErrorLabel, opts.unexpectedIdentity.markerLabels),
 					)
 				: undefined,
+		])
+		.format("JSON")
+}
+
+/**
+ * One occurrence per fingerprint, the latest, for the tick's grouping key
+ * (`@maple/domain/tinybird/grouping`). `error_events` sorts by
+ * `(OrgId, FingerprintHash, Timestamp)`, so the hash list seeks.
+ */
+export function errorGroupingSamplesQuery(opts: { readonly fingerprintHashes: readonly string[] }) {
+	return from(Datasources.errorEvents)
+		.select(($) => {
+			// The latest occurrence; trace and span id settle a tie within one second, so a re-read agrees.
+			const latest = CH.concat(CH.toString_($.Timestamp), " ", $.TraceId, " ", $.SpanId)
+			return {
+				fingerprintHash: CH.toString_($.FingerprintHash),
+				serviceName: CH.argMax($.ServiceName, latest),
+				// Matches source maps uploaded by service and version, for a stack's frames.
+				serviceVersion: CH.argMax($.ServiceVersion, latest),
+				timestamp: CH.max_($.Timestamp),
+				traceId: CH.argMax($.TraceId, latest),
+				spanId: CH.argMax($.SpanId, latest),
+				exceptionType: CH.argMax($.ExceptionType, latest),
+				// The view's message precedence: the span's status message, else the event's.
+				statusMessage: CH.argMax(
+					CH.if_($.StatusMessage.eq(""), $.ExceptionMessage, $.StatusMessage),
+					latest,
+				),
+				exceptionStacktrace: CH.argMax($.ExceptionStacktrace, latest),
+			}
+		})
+		.where(($) => [
+			$.OrgId.eq(orgIdParam),
+			$.Timestamp.gte(utcSecondsParam("startTime")),
+			$.Timestamp.lt(utcSecondsParam("endTime")),
+			fingerprintHashIn($.FingerprintHash, opts.fingerprintHashes),
+		])
+		.groupBy("fingerprintHash")
+		.format("JSON")
+}
+
+/**
+ * The spans behind grouping samples: `error_events` keeps neither the span's name
+ * nor a `maple.fingerprint` key, and both decide a grouping key. `traces` sorts by
+ * `(OrgId, ServiceName, 5-minute bucket, TraceId)`, so services, a tight window and
+ * trace ids seek a handful of granules.
+ */
+export function errorGroupingSpansQuery(opts: {
+	readonly serviceNames: readonly string[]
+	readonly traceIds: readonly string[]
+	readonly spanIds: readonly string[]
+}) {
+	return from(Datasources.traces)
+		.select(($) => ({
+			traceId: $.TraceId,
+			spanId: $.SpanId,
+			spanName: $.SpanName,
+			spanKind: $.SpanKind,
+			spanFingerprint: $.SpanAttributes.get("maple.fingerprint"),
+			eventsName: CH.toJSONString($.EventsName),
+			eventsAttributes: CH.toJSONString($.EventsAttributes),
+		}))
+		.where(($) => [
+			$.OrgId.eq(orgIdParam),
+			$.Timestamp.gte(utcSecondsParam("startTime")),
+			$.Timestamp.lt(utcSecondsParam("endTime")),
+			CH.inList($.ServiceName, opts.serviceNames),
+			CH.inList($.TraceId, opts.traceIds),
+			CH.inList($.SpanId, opts.spanIds),
 		])
 		.format("JSON")
 }

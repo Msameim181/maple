@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { afterEach, assert, describe, it } from "@effect/vitest"
 import { OrgId, RoleName, UserId, OrgRetentionUpsertRequest } from "@maple/domain/http"
 import { ConfigProvider, Effect, Exit, Layer, Option, Schema } from "effect"
@@ -12,8 +13,8 @@ afterEach(() => cleanupTestDbs(trackedDbs))
 
 const ACME = Schema.decodeSync(OrgId)("acme")
 const USER = Schema.decodeSync(UserId)("alice")
-const ADMIN = [Schema.decodeSync(RoleName)("org:admin")]
-const MEMBER = [Schema.decodeSync(RoleName)("org:member")]
+const ADMIN = Policy.grantsOf([Schema.decodeSync(RoleName)("org:admin")])
+const MEMBER = Policy.grantsOf([Schema.decodeSync(RoleName)("org:member")])
 // 2026-11-22 12:00 UTC.
 const NOW = Date.UTC(2026, 10, 22, 12)
 

@@ -121,6 +121,10 @@ const layerFor = (
 		readonly threads?: ReadonlyArray<PullRequestReviewThread>
 		/** Runs while the threads are read, to land a concurrent write mid-sync. */
 		readonly duringThreadRead?: { current: Effect.Effect<void> }
+		/** Runs while the review is published, to land a concurrent write mid-publish. */
+		readonly duringPublish?: { current: Effect.Effect<void> }
+		/** Runs while a provider is resolved, to land a concurrent write before a status notice. */
+		readonly duringResolve?: { current: Effect.Effect<void> }
 		readonly resolvedThreads?: Array<string>
 		/** Present: pushes are debounced through this queue, which records what it was sent. */
 		readonly queued?: Array<{ readonly job: VcsSyncJob; readonly delaySeconds: number | undefined }>
@@ -274,7 +278,7 @@ const layerFor = (
 				commentsByMarker.set(publication.summaryComment.marker, publication.summaryComment.body)
 				options.comments?.push(publication.summaryComment.body)
 			}
-			return options.publishFails
+			const answer = options.publishFails
 				? Effect.fail(
 						new VcsRepoUnavailableError({
 							message: "Resource not accessible by integration (checks: write not granted)",
@@ -301,11 +305,15 @@ const layerFor = (
 											: ("withdrawn" as const)),
 								}),
 					})
+			return Effect.suspend(() => options.duringPublish?.current ?? Effect.void).pipe(
+				Effect.andThen(answer),
+			)
 		},
 	}
 	const registry = Layer.succeed(VcsProviderRegistry, {
 		ids: ["github"],
-		resolve: () => Effect.succeed(provider),
+		resolve: () =>
+			Effect.suspend(() => options.duringResolve?.current ?? Effect.void).pipe(Effect.as(provider)),
 	} satisfies VcsProviderRegistryApi)
 	const workerEnv =
 		options.withWorkerEnv === false
@@ -992,6 +1000,65 @@ describe("PrReviewService.onPullRequestEvent", () => {
 		}).pipe(Effect.provide(layerFor(testDb, { comments })))
 	})
 
+	it.effect("a repeat asked for while the last review publishes starts clean", () => {
+		const testDb = createTestDb(trackedDbs)
+		const duringPublish = { current: Effect.void }
+		return Effect.gen(function* () {
+			yield* seed(true)
+			const reviews = yield* PrReviewService
+			const first = yield* reviews.onPullRequestEvent(orgId, job())
+			// The repeat reclaims the row after it completed and before the publication is recorded.
+			duringPublish.current = Effect.suspend(() => {
+				duringPublish.current = Effect.void
+				return reviews.reviewNow(orgId, job()).pipe(Effect.orDie, Effect.asVoid)
+			})
+			yield* reviews.submitReview(
+				orgId,
+				first.reviewId!,
+				new SubmitPrReviewRequest({
+					report: report([]),
+					model: "test-model",
+					inputTokens: 1,
+					outputTokens: 1,
+				}),
+			)
+			const row = Option.getOrThrow(yield* reviews.getReview(orgId, first.reviewId!))
+			assert.notEqual(row.status, "completed")
+			assert.isNull(row.checkRunUrl)
+			assert.isNull(row.commentUrl)
+			assert.isNull(row.publishError)
+		}).pipe(Effect.provide(layerFor(testDb, { duringPublish })))
+	})
+
+	it.effect("a partial review's notice stays off the comment of a repeat that reclaimed it", () => {
+		const testDb = createTestDb(trackedDbs)
+		const comments: Array<string> = []
+		const duringResolve = { current: Effect.void }
+		return Effect.gen(function* () {
+			yield* seed(true)
+			const reviews = yield* PrReviewService
+			const first = yield* reviews.onPullRequestEvent(orgId, job())
+			// The repeat reclaims the row after the partial completed and before its notice is posted.
+			duringResolve.current = Effect.gen(function* () {
+				const row = yield* reviews.getReview(orgId, first.reviewId!)
+				if (Option.getOrThrow(row).status !== "completed") return
+				duringResolve.current = Effect.void
+				yield* reviews.reviewNow(orgId, job())
+			}).pipe(Effect.orDie)
+			yield* reviews.submitReview(
+				orgId,
+				first.reviewId!,
+				new SubmitPrReviewRequest({ report: report([]), partial: true }),
+			)
+			const latest = (attempt: number) =>
+				Arr.findLast(comments, (body) =>
+					Str.startsWith(prReviewCommentMarker(first.reviewId!, attempt))(body),
+				).pipe(Option.getOrThrow)
+			assert.include(latest(0), PR_REVIEW_FAILURE_COPY.ended_early)
+			assert.notInclude(latest(1), PR_REVIEW_FAILURE_COPY.ended_early)
+		}).pipe(Effect.provide(layerFor(testDb, { comments, duringResolve })))
+	})
+
 	it.effect("deletes a superseded review's comment instead of leaving it reviewing", () => {
 		const testDb = createTestDb(trackedDbs)
 		const comments: Array<string> = []
@@ -1300,6 +1367,121 @@ describe("PrReviewService.submitReview", () => {
 			)
 			assert.notInclude((yield* confidenceOf(later.reviewId!)) ?? "", "Held at")
 		}).pipe(Effect.provide(layerFor(testDb, { published, begun })))
+	})
+
+	// Only a whole-diff pass may approve, so an incremental pass on an approving repository would never
+	// approve a pull request with more than one push. A diff no verdict could clear stays incremental.
+	it.effect.each([
+		{ name: "a diff an approval could cover", path: "src/orders.ts", whole: true },
+		{ name: "a diff touching a lockfile", path: "pnpm-lock.yaml", whole: false },
+	])("on an approving repository, a later push re-reads $name whole: $whole", ({ path, whole }) => {
+		const testDb = createTestDb(trackedDbs)
+		const begun: Array<Begun> = []
+		return Effect.gen(function* () {
+			const repositoryId = yield* seed(true)
+			const repo = yield* VcsRepository
+			yield* repo.setPrReviewConfig(
+				orgId,
+				repositoryId,
+				new PrReviewRepositoryConfig({ autoApprove: true }),
+			)
+			const reviews = yield* PrReviewService
+			const first = yield* reviews.onPullRequestEvent(orgId, job())
+			yield* reviews.submitReview(
+				orgId,
+				first.reviewId!,
+				new SubmitPrReviewRequest({ report: new PrReviewReport({ ...report([]), wholeDiff: true }) }),
+			)
+			yield* TestClock.adjust("1 minute")
+			yield* reviews.onPullRequestEvent(orgId, job({ action: "synchronize", headSha: HEAD_2 }))
+			const kickoff = begun.at(-1)!.text
+			assert.strictEqual(Str.includes("only a pass over every file may approve")(kickoff), whole)
+			assert.strictEqual(Str.includes("Files changed since then")(kickoff), !whole)
+		}).pipe(
+			Effect.provide(
+				layerFor(testDb, {
+					begun,
+					prFiles: [
+						{
+							path,
+							previousPath: null,
+							status: "modified",
+							additions: 3,
+							deletions: 1,
+							patch: "@@ -1 +1 @@\n-a\n+b",
+						},
+					],
+				}),
+			),
+		)
+	})
+
+	// A dismissed warning refuses approval for good, so a whole-diff pass after it would be wasted.
+	it.effect("on an approving repository, a push after a dismissed warning stays incremental", () => {
+		const testDb = createTestDb(trackedDbs)
+		const begun: Array<Begun> = []
+		const path = "src/orders.ts"
+		const warning = {
+			path,
+			line: 1,
+			category: "correctness" as const,
+			severity: "warn" as const,
+			title: "Unchecked null",
+			body: "b",
+		}
+		return Effect.gen(function* () {
+			const repositoryId = yield* seed(true)
+			const repo = yield* VcsRepository
+			yield* repo.setPrReviewConfig(
+				orgId,
+				repositoryId,
+				new PrReviewRepositoryConfig({ autoApprove: true }),
+			)
+			const reviews = yield* PrReviewService
+			const push = (headSha: GitCommitSha) =>
+				TestClock.adjust("1 minute").pipe(
+					Effect.andThen(
+						reviews.onPullRequestEvent(orgId, job({ action: "synchronize", headSha })),
+					),
+				)
+			const first = yield* reviews.onPullRequestEvent(orgId, job())
+			yield* reviews.submitReview(
+				orgId,
+				first.reviewId!,
+				new SubmitPrReviewRequest({
+					report: new PrReviewReport({ ...report([warning]), wholeDiff: true }),
+				}),
+			)
+			const second = yield* push(HEAD_2)
+			yield* reviews.submitReview(
+				orgId,
+				second.reviewId!,
+				new SubmitPrReviewRequest({
+					dismissed: [{ handle: "F1", reason: "the author says it cannot be null" }],
+					report: new PrReviewReport({ ...report([]), wholeDiff: true }),
+				}),
+			)
+			yield* push(HEAD_4)
+			const kickoff = begun.at(-1)!.text
+			assert.notInclude(kickoff, "only a pass over every file may approve")
+			assert.include(kickoff, "Files changed since then")
+		}).pipe(
+			Effect.provide(
+				layerFor(testDb, {
+					begun,
+					prFiles: [
+						{
+							path,
+							previousPath: null,
+							status: "modified",
+							additions: 3,
+							deletions: 1,
+							patch: "@@ -1 +1 @@\n-a\n+b",
+						},
+					],
+				}),
+			),
+		)
 	})
 
 	it.effect("follows findings across pushes: resolves fixed ones, never reposts open ones", () => {
