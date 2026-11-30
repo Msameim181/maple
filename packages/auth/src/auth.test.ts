@@ -1237,6 +1237,44 @@ describe("self-hosted session id", () => {
 	)
 })
 
+describe("self-hosted session permissions", () => {
+	const sessionKey = Effect.runSync(selfHostedSessionKey(baseEnv))
+	const tenantFor = (role: string) =>
+		Effect.gen(function* () {
+			const { token } = mintSessionToken(
+				{
+					sub: asUserId("alice-sub"),
+					orgId: asOrgId("acme"),
+					roles: [asRoleName(role)],
+					nowSeconds: clockSeconds,
+					ttlSeconds: 600,
+					sessionExpiresAt: clockSeconds + 3600,
+				},
+				sessionKey,
+			)
+			return yield* atFixedTime(makeResolveTenant(baseEnv)({ authorization: `Bearer ${token}` }))
+		})
+
+	it.effect("an OIDC member holds a member's permissions, not an admin's", () =>
+		Effect.gen(function* () {
+			const tenant = yield* tenantFor("org:member")
+			assert.isFalse(Policy.can(tenant.permissions, "warehouse:manage"))
+			assert.isFalse(Policy.can(tenant.permissions, "members:manage"))
+			assert.isTrue(Policy.can(tenant.permissions, "telemetry:read"))
+		}),
+	)
+
+	for (const role of ["org:admin", "root"]) {
+		it.effect(`${role} holds everything`, () =>
+			Effect.gen(function* () {
+				const tenant = yield* tenantFor(role)
+				assert.isTrue(Policy.can(tenant.permissions, "warehouse:manage"))
+				assert.isTrue(Policy.can(tenant.permissions, "members:manage"))
+			}),
+		)
+	}
+})
+
 describe("self-hosted JWT algorithm pinning", () => {
 	it.effect("rejects alg: none", () =>
 		Effect.gen(function* () {

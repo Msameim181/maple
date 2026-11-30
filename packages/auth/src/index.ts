@@ -1108,12 +1108,14 @@ export const makeResolveTenant = (
 		// list and a literal `authMode`. Nothing below re-checks it.
 		const claims = yield* verifySelfHostedSessionToken(token, sessionKey)
 
-		// The signing key is the root password, so a self-hosted session holds everything.
+		// Only the root operator's session holds everything. An OIDC directory session carries the
+		// member's role in the same token, so its permissions come from that role: a member must
+		// not read as an admin (`warehouse:manage`, `members:manage`).
 		const tenant: TenantContext = {
 			orgId: claims.org_id,
 			userId: claims.sub,
 			roles: claims.roles,
-			permissions: Policy.allPermissions,
+			permissions: Policy.grantsOf(claims.roles),
 			authMode: claims.authMode,
 		}
 
