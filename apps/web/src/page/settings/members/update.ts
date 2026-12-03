@@ -254,6 +254,9 @@ const FetchRoles = Command.define("FetchMembersRoles", {
 	execute: listRoles.pipe(settleTo((result) => Message.CompletedFetchRoles({ result }))),
 })
 
+/** Custom roles live in Clerk; the self-hosted directory has none, so the picker keeps the built-in roles. */
+const fetchRoles = () => (isClerkAuthEnabled ? [FetchRoles()] : [])
+
 const FetchInvitations = Command.define("FetchClerkInvitations", {
 	args: { page: Schema.Number, generation: Schema.Number },
 	messages: [Message.CompletedFetchInvitations],
@@ -537,7 +540,7 @@ export const init = (grants: ReadonlyArray<Policy.Permission>): Return => ({
 	commands: [
 		FetchOrganization(),
 		FetchMembers({ page: 1, generation: 0 }),
-		FetchRoles(),
+		...fetchRoles(),
 		// Clerk answers 403 to a member reading pending invitations; the section only shows for managers.
 		...(Policy.can(grants, "members:manage")
 			? [FetchInvitations({ page: 1, generation: 0 })]
@@ -706,7 +709,7 @@ export const revisit = (model: Model): Return => {
 		commands: [
 			...members.commands,
 			...invitations.commands,
-			FetchRoles(),
+			...fetchRoles(),
 			FetchOrganization(),
 			...(canManage(model) ? [] : [FetchAdminName()]),
 		],
@@ -941,7 +944,7 @@ export const update = (model: Model, message: Message): Return =>
 					return {
 						model: members.model,
 						// The role counts changed too.
-						commands: [...(members.commands ?? []), FetchRoles()],
+						commands: [...(members.commands ?? []), ...fetchRoles()],
 						outMessage: toast(
 							"success",
 							change.ref._tag === "BuiltIn"

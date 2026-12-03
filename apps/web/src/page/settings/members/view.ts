@@ -78,7 +78,8 @@ const roleEntries = (model: Model): ReadonlyArray<SelectView.SelectEntry> => {
 	// The self-hosted directory has no analyst role, custom roles or roles tab.
 	if (!isClerkAuthEnabled)
 		return Arr.flatMap(roles, (role): ReadonlyArray<SelectView.SelectEntry> =>
-			role.isBuiltIn && role.key !== "org:analyst" ? [{ _tag: "Item", item: item(role) }] : [],
+			// A built-in role's key is its name ("analyst"), not its Clerk key.
+			role.isBuiltIn && role.key !== "analyst" ? [{ _tag: "Item", item: item(role) }] : [],
 		)
 	const custom = Arr.filter(roles, (role) => !role.isBuiltIn)
 	return [
