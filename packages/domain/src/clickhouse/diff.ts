@@ -1,4 +1,5 @@
 import { Array as Arr, String as Str } from "effect"
+import { performanceOnlySearchColumns } from "./migrations/0010_search_indexes"
 /**
  * Pure schema-diff logic for self-managed ClickHouse drift detection.
  *
@@ -100,6 +101,8 @@ const diffColumns = (desired: DesiredTable, actual: ActualTable): ReadonlyArray<
 	}
 
 	for (const actualCol of actual.columns) {
+		// Optional search columns are left out of the desired side, so having them is not drift either.
+		if (performanceOnlySearchColumns.has(`${desired.name}.${actualCol.name}`)) continue
 		if (!desiredByName.has(actualCol.name)) {
 			drifts.push({
 				kind: "extra",

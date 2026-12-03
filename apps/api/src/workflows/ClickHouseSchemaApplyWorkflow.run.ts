@@ -558,6 +558,7 @@ const reconcileSchemaSnapshot = (
 interface SkippedFeature {
 	readonly id: string
 	readonly reason: string
+	readonly unavailable?: boolean
 }
 
 /**
@@ -862,6 +863,7 @@ const applySchema = (fence: RunFence) =>
 							skippedFeatures.push({
 								id: feature.id,
 								reason: `requires ClickHouse ${feature.minClickHouseVersion}+`,
+								unavailable: true,
 							})
 							return
 						}

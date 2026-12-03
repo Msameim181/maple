@@ -17,6 +17,8 @@
  *    79 GB — small, but the columns were dead weight on the largest MV we have.
  *    The exception-event unwrapping that DOES need them reads `traces`, not this
  *    table, so `error_events_mv` is unaffected.
+ *    Since superseded by 0044, which drops the whole table: only the view drop
+ *    remains here, so the migration also applies where the table never existed.
  *
  * 3. Recreate the four `attribute_values_hourly` MVs with a cardinality bound.
  *    With `AttributeValue != ''` as their only filter the target had reached
@@ -59,11 +61,10 @@ export const migration_0019_mv_sweep = {
 	statements: [
 		"DROP VIEW IF EXISTS error_spans_mv",
 		"DROP TABLE IF EXISTS error_spans",
+		// Only the view is dropped: 0044 drops `trace_detail_spans` itself, and no read path
+		// uses it. ALTERing it or recreating its view failed with UNKNOWN_TABLE on any
+		// database built from a snapshot that no longer has the table (every fresh org).
 		"DROP VIEW IF EXISTS trace_detail_spans_mv",
-		"ALTER TABLE trace_detail_spans DROP COLUMN IF EXISTS EventsTimestamp",
-		"ALTER TABLE trace_detail_spans DROP COLUMN IF EXISTS EventsName",
-		"ALTER TABLE trace_detail_spans DROP COLUMN IF EXISTS EventsAttributes",
-		"CREATE MATERIALIZED VIEW IF NOT EXISTS trace_detail_spans_mv TO trace_detail_spans AS\nSELECT\n          OrgId,\n          Timestamp,\n          TraceId,\n          SpanId,\n          ParentSpanId,\n          SpanName,\n          SpanKind,\n          ServiceName,\n          Duration,\n          StatusCode,\n          StatusMessage,\n          SpanAttributes,\n          ResourceAttributes\n        FROM traces",
 		"DROP VIEW IF EXISTS log_attribute_values_mv",
 		"CREATE MATERIALIZED VIEW IF NOT EXISTS log_attribute_values_mv TO attribute_values_hourly AS\nSELECT\n          OrgId,\n          toStartOfHour(toDateTime(Timestamp)) AS Hour,\n          AttributeKey,\n          AttributeValue,\n          'log' AS AttributeScope,\n          count() AS UsageCount\n        FROM logs\n        ARRAY JOIN\n          mapKeys(LogAttributes) AS AttributeKey,\n          mapValues(LogAttributes) AS AttributeValue\n        WHERE AttributeValue != ''\n          AND length(AttributeValue) <= 128\n          AND NOT (length(AttributeValue) > 4 AND match(AttributeValue, '^[0-9]+([.][0-9]+)?$'))\n          AND NOT match(AttributeKey, '(_id|[.]id|Id|_ns)$')\n          AND AttributeKey NOT LIKE 'http.request.header.%'\n          AND AttributeKey NOT LIKE 'http.response.header.%'\n        GROUP BY OrgId, Hour, AttributeKey, AttributeValue, AttributeScope",
 		"DROP VIEW IF EXISTS metric_attribute_values_mv",
