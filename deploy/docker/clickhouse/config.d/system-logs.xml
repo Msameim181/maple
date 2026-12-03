@@ -1,0 +1,21 @@
+<!--
+  ClickHouse keeps its own diagnostic logs (system.*_log) forever by default, and on a busy
+  server they outgrow the telemetry itself. Maple's retention only covers org databases,
+  so cap them here. A changed TTL applies on restart: ClickHouse renames the old table to
+  <name>_<N> and creates a new one; clear the old ones with
+  `scripts/retention-emergency.sh truncate-system-logs`.
+-->
+<clickhouse>
+    <text_log>
+        <level>warning</level>
+        <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+    </text_log>
+    <query_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_log>
+    <query_views_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_views_log>
+    <query_metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_metric_log>
+    <part_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></part_log>
+    <processors_profile_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></processors_profile_log>
+    <trace_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></trace_log>
+    <metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></metric_log>
+    <asynchronous_metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></asynchronous_metric_log>
+</clickhouse>
