@@ -1,5 +1,4 @@
 import type { V2Source } from "@maple/domain/http/v2"
-import * as Policy from "@maple/domain/policy"
 import type { PushSourcePlatform } from "@maple/primitives"
 import { Option, Result, String as Str } from "effect"
 import { AsyncData, Command } from "foldkit"
@@ -12,7 +11,6 @@ import { sourceRetrieveKey, sourcesListKey } from "../kit/data"
 import { defaultSourceName } from "../kit/platforms"
 import * as Rules from "../kit/rules"
 import * as Setup from "../kit/setup"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import {
 	CreateSource,
 	FetchCreatedSource,
@@ -110,8 +108,8 @@ export const init = (route: NewRoute, context: PageContext): Return => {
 	const embedded = initEmbedded(integration, context)
 	const model = withForm(
 		{
-			// Read only on the page under Clerk; self-hosted sessions hold every permission.
-			grants: isClerkAuthEnabled ? null : Policy.allPermissions,
+			// Unknown until `initPage` reads the session.
+			grants: null,
 			search: "",
 			platform: null,
 			name: "",
@@ -141,9 +139,7 @@ export const init = (route: NewRoute, context: PageContext): Return => {
 /** The page reads the session's grants: connecting needs `sources:manage`. */
 export const initPage = (route: NewRoute, context: PageContext): Return => {
 	const step = init(route, context)
-	return isClerkAuthEnabled
-		? { ...step, commands: [ReadNewSourceGrants(), ...(step.commands ?? [])] }
-		: step
+	return { ...step, commands: [ReadNewSourceGrants(), ...(step.commands ?? [])] }
 }
 
 const scrolledToTop = (step: Return): Return => ({

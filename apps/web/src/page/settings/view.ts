@@ -257,14 +257,15 @@ const lockedDataPlatform = (h: H): Html =>
 const gatedTabReason = (model: Model, tab: SettingsTab): string => {
 	const label = settingsTabLabels[tab]
 	const visibility = visibilityOf(model)
-	if (!visibility.isClerk) return `${label} isn't available on this deployment.`
+	// Self-hosted, only the rows the session's grants gate can be hidden by role.
+	if (!visibility.isClerk && tab !== "audit-log" && tab !== "ai")
+		return `${label} isn't available on this deployment.`
 	if (tab === "data-platform" && Policy.can(visibility.grants, "warehouse:manage"))
 		return `${label} needs the Bring your own cloud add-on.`
 	return `Your role can't view ${label}.`
 }
 
-const isRoleUnknown = (model: Model): boolean =>
-	visibilityOf(model).isClerk && AsyncData.isFailure(model.session)
+const isRoleUnknown = (model: Model): boolean => AsyncData.isFailure(model.session)
 
 /** Tabs whose controls depend on the viewer's role; the others read the same for everyone. */
 const ROLE_GATED_TABS: ReadonlySet<SettingsTab> = new Set([

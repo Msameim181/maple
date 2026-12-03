@@ -70,21 +70,15 @@ const isDirectoryOf = (model: Model): boolean =>
 		() => false,
 	)
 
-/**
- * The session's permissions: every one for the root-password deployment, none until (or unless)
- * the session answers under Clerk or the OIDC directory, whose tokens carry real roles.
- */
+/** The session's permissions in every auth mode: none until (or unless) the session answers. */
 export const grantsOf = (model: Model): ReadonlyArray<Policy.Permission> =>
-	isClerkAuthEnabled || isDirectoryOf(model)
-		? AsyncData.getOrElse(
-				AsyncData.map(model.session, (session) => session.grants),
-				(): ReadonlyArray<Policy.Permission> => [],
-			)
-		: Policy.allPermissions
+	AsyncData.getOrElse(
+		AsyncData.map(model.session, (session) => session.grants),
+		(): ReadonlyArray<Policy.Permission> => [],
+	)
 
 /** The session read answered, so the viewer's role is known: only then do tabs say what it lacks. */
 export const isKnownMember = (model: Model): boolean =>
-	isClerkAuthEnabled &&
 	AsyncData.getOrElse(
 		AsyncData.map(model.session, () => true),
 		() => false,
@@ -93,12 +87,10 @@ export const isKnownMember = (model: Model): boolean =>
 const isPending = <A, E>(data: AsyncData.AsyncData<A, E>) =>
 	AsyncData.isLoading(data) || AsyncData.isIdle(data)
 
-/** The skeleton: the session (Clerk), or the customer while a deep link waits on the gated tab. */
+/** The skeleton: the session, or (Clerk) the customer while a deep link waits on the gated tab. */
 export const isSettingsLoading = (model: Model): boolean =>
-	isClerkAuthEnabled
-		? isPending(model.session) || (model.search.tab === "data-platform" && isPending(model.customer))
-		: // Self-hosted: only the directory's Members tab waits on the session to know it exists.
-			model.search.tab === "members" && isPending(model.session)
+	isPending(model.session) ||
+	(isClerkAuthEnabled && model.search.tab === "data-platform" && isPending(model.customer))
 
 export const activeTabOf = (model: Model): SettingsTab =>
 	resolveActiveSettingsTab(model.search.tab, visibleTabs(visibleSections(visibilityOf(model))))

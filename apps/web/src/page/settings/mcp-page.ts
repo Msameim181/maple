@@ -47,7 +47,7 @@ const toMcp = (message: McpMessage.Message) => Message.GotMcpMessage({ message }
 const init = (_route: unknown, _context: PageContext): Return => {
 	const step = Mcp.init()
 	return {
-		model: { nowMs: 0, grants: isClerkAuthEnabled ? [] : Policy.allPermissions, mcp: step.model },
+		model: { nowMs: 0, grants: [], mcp: step.model },
 		commands: [
 			Command.mapMessage(ReadSettingsClock(), toSettings),
 			Command.mapMessage(FetchSettingsSession(), toSettings),
@@ -66,7 +66,7 @@ const update = (model: Model, message: Message, _context: PageContext): Return =
 				Result.map(inner.result, (session) => session.grants),
 				(): ReadonlyArray<Policy.Permission> => [],
 			)
-			return { model: { ...model, grants: isClerkAuthEnabled ? grants : Policy.allPermissions } }
+			return { model: { ...model, grants } }
 		},
 		GotMcpMessage: ({ message: inner }) => {
 			const step = Mcp.update(model.mcp, inner)

@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import * as Animation from "@foldkit/ui/animation"
 import { OrgId } from "@maple/domain"
 import {
@@ -28,8 +29,23 @@ import { PageOutMessage, type PageContext } from "../../../contract"
 import { Message } from "../../../integrations/message"
 import { VercelMessage } from "./vercel"
 import type { Model } from "../../../integrations/model"
-import { init, update } from "../../../integrations/update"
+import { init as initUnanswered, update } from "../../../integrations/update"
 import { view as pageView } from "../../../integrations/view"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const orgId = Schema.decodeSync(OrgId)("org_acme")
 const context: PageContext = { orgId, pinnedNamespace: null, timeZone: "UTC" }

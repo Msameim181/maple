@@ -10,8 +10,23 @@ import { emptyRetained } from "../kit/retained"
 import { context, githubStatusOf, names, NOW } from "../kit/test-fixtures"
 import * as RulesForm from "../rules-form/form"
 import { Message, type Model } from "./model"
-import { init, retainedOf, update } from "./update"
+import { init as initUnanswered, retainedOf, update } from "./update"
 import { view as pageView } from "./view"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const MEMBER = Policy.grantsOf(["org:member"])
 
@@ -38,7 +53,10 @@ const loaded = () => {
 
 describe("code review settings", () => {
 	test("entry reads the settings; the repositories once the settings are in", () => {
-		expect(names(init({}, context).commands)).toEqual(["FetchCodeReviewSettings"])
+		const entry = names(initUnanswered({}, context).commands)
+		expect(entry).toContain("FetchCodeReviewSettings")
+		// Every auth mode reads the session's grants on entry.
+		expect(entry).toContain("ReadCodeReviewGrants")
 		expect(names(loaded().commands)).toEqual(["FetchCodeReviewSettingsStatus"])
 		expect(loaded().model.defaultsForm?.state.instructions).toBe("Check OrgId.")
 	})

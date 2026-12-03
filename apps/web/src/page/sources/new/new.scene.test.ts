@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	encodePublicId,
@@ -31,9 +32,24 @@ import { Message as IntegrationMessage, PrometheusMessage } from "../../integrat
 import { ScrollToTop } from "./command"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { initPage as init, routeChanged, update } from "./update"
+import { initPage as initUnanswered, routeChanged, update } from "./update"
 import { view as pageView } from "./view"
 import { trailOf } from "./view-trail"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const scrape = (message: PrometheusMessage) => IntegrationMessage.GotPrometheusMessage({ message })
 

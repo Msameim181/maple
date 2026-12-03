@@ -27,6 +27,7 @@ import { Message as KeysMessage } from "./keys/message"
 import * as McpMessage from "./mcp/message"
 import type { Model } from "./model"
 import { subscriptions } from "./subscription"
+import { visibleSections, visibleTabs } from "./nav"
 import { init, routeChanged, update } from "./update"
 import { view as pageView } from "./view"
 import * as CheckoutReturn from "../kit/checkout-return"
@@ -42,6 +43,19 @@ const names = (commands: ReadonlyArray<{ readonly name: string }> | undefined) =
 	Arr.map(commands ?? [], ({ name }) => name)
 
 const entered = (search: Model["search"] = {}) => init({ _tag: "Settings", search }, context)
+/** The session answers for an admin: every auth mode waits on it before opening a tab. */
+const answered = (search: Model["search"] = {}) =>
+	pageUpdate(
+		entered(search).model,
+		Message.CompletedFetchSession({
+			result: Result.succeed({
+				grants: Policy.allPermissions,
+				userId: null,
+				hasAiAutoTriage: true,
+				hasDataSources: true,
+			}),
+		}),
+	)
 const mcp = (message: McpMessage.Message) => Message.GotMcpMessage({ message })
 const toTab = (model: Model, tab: NonNullable<Model["search"]["tab"]>) =>
 	routeChanged(model, { _tag: "Settings", search: { tab } }, context)
@@ -169,14 +183,15 @@ describe("settings page", () => {
 			expect.arrayContaining(["ReadSettingsClock", "FetchSettingsSession", "FetchSettingsCustomer"]),
 		)
 		expect(names(entered({ tab: "automation" }).commands)).not.toContain("FetchMcpTools")
-		expect(names(entered({ tab: "mcp" }).commands)).toEqual(
+		expect(names(entered({ tab: "mcp" }).commands)).not.toContain("FetchMcpTools")
+		expect(names(answered({ tab: "mcp" }).commands)).toEqual(
 			expect.arrayContaining(["FetchMcpConnections", "FetchMcpTools"]),
 		)
 	})
 
 	test("a tab this org cannot open replaces the URL with the default tab", () => {
 		// Self-hosted has no General tab, so a deep link to it lands on Ingestion with a clean URL.
-		const step = entered({ tab: "general", outcome: "denied" })
+		const step = answered({ tab: "general", outcome: "denied" })
 		expect(step.outMessage).toEqual(
 			PageOutMessage.RequestedNavigation({ url: "/settings?outcome=denied", isReplace: true }),
 		)
@@ -188,7 +203,7 @@ describe("settings page", () => {
 
 	test("a denied deep link keeps its note after the URL rewrite, until another tab is picked", () => {
 		const landed = routeChanged(
-			entered({ tab: "general" }).model,
+			answered({ tab: "general" }).model,
 			{ _tag: "Settings", search: {} },
 			context,
 		).model
@@ -207,8 +222,23 @@ describe("settings page", () => {
 		)
 	})
 
+	test("self-hosted, the session's grants decide the audit log and AI tabs", () => {
+		const tabs = (grants: ReadonlyArray<Policy.Permission>) =>
+			visibleTabs(
+				visibleSections({
+					isClerk: false,
+					grants,
+					canAccessDataPlatform: false,
+					hasDataSources: false,
+				}),
+			)
+		expect(tabs(Policy.allPermissions)).toEqual(expect.arrayContaining(["audit-log", "ai"]))
+		expect(tabs(Policy.grantsOf(["org:member"]))).not.toContain("audit-log")
+	})
+
 	test("self-hosted lands on Ingestion and a nav click carries the audit filters", () => {
-		const model = entered({ outcome: "denied" }).model
+		expect(entered({ outcome: "denied" }).model.tab).toBeNull()
+		const model = answered({ outcome: "denied" }).model
 		expect(model.tab?._tag).toBe("Ingestion")
 		expect(pageUpdate(model, Message.ClickedTab({ tab: "mcp" })).outMessage).toEqual(
 			PageOutMessage.RequestedNavigation({ url: "/settings/mcp?outcome=denied", isReplace: false }),

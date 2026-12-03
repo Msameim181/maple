@@ -1,12 +1,10 @@
 import type { AlertRuleId, CostBudgetStatus } from "@maple/domain/http"
-import * as Policy from "@maple/domain/policy"
 import * as Keyed from "@maple/views/data/keyed"
 import type { LoadFailure } from "@maple/views/data/load-failure"
 import { requestKey } from "@maple/views/data/request-key"
 import * as Dialog from "@maple/views/ui/dialog"
 import { Array as Arr, Option, Result } from "effect"
 import { Command as FoldkitCommand } from "foldkit"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import type { AppRoute } from "../../../route"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { chain, slotStep } from "../../kit/keyed-step"
@@ -42,13 +40,13 @@ const readList = (model: Model, context: PageContext, mode: Keyed.ReadMode): Ret
 	)
 
 /**
- * Entering the page. `sessionDecides`: the hosted product, where the session says whether the
- * viewer may change budgets. Self-hosted has one role, which may.
+ * Entering the page: the session says whether the
+ * viewer may change budgets, in every auth mode.
  */
-export const enter = (context: PageContext, sessionDecides: boolean): Return => {
+export const enter = (context: PageContext): Return => {
 	const model: Model = {
-		grants: sessionDecides ? [] : Policy.allPermissions,
-		isGrantsRead: !sessionDecides,
+		grants: [],
+		isGrantsRead: false,
 		list: Keyed.idle(),
 		sources: [],
 		togglingIds: [],
@@ -60,7 +58,7 @@ export const enter = (context: PageContext, sessionDecides: boolean): Return => 
 		{
 			model,
 			commands: [
-				...(sessionDecides ? [ReadBudgetsGrants({ orgId: context.orgId })] : []),
+				ReadBudgetsGrants({ orgId: context.orgId }),
 				FetchBudgetSources({ orgId: context.orgId }),
 			],
 		},
@@ -68,8 +66,7 @@ export const enter = (context: PageContext, sessionDecides: boolean): Return => 
 	)
 }
 
-export const init = (_route: CostBudgetsRoute, context: PageContext): Return =>
-	enter(context, isClerkAuthEnabled)
+export const init = (_route: CostBudgetsRoute, context: PageContext): Return => enter(context)
 
 const errorToast = (title: string, failure: LoadFailure): PageOutMessage =>
 	PageOutMessage.RequestedToast({ type: "error", title, description: failure.message })

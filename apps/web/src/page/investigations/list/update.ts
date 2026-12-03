@@ -1,5 +1,3 @@
-import * as Policy from "@maple/domain/policy"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { Option, Result, Array as Arr, String as Str } from "effect"
 import { AsyncData, Command } from "foldkit"
 import * as Keyed from "@maple/views/data/keyed"
@@ -63,7 +61,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 		presence: SignalPresenceData.Loading(),
 		subject: "",
 		isCreating: false,
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		grants: [],
 		searchDraft: search.q ?? "",
 		searchGeneration: 0,
 		focusedIndex: null,
@@ -88,7 +86,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 			ReadInvestigationsClock(),
 			...(loaded.commands ?? []),
 			FetchTriageBudget({ key: budgetKey }),
-			...(isClerkAuthEnabled ? [ReadInvestigationsGrants({ orgId: context.orgId })] : []),
+			ReadInvestigationsGrants({ orgId: context.orgId }),
 		],
 	}
 }

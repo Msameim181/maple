@@ -69,7 +69,6 @@ import type { IssuePage, Model, PageSlot } from "./model"
 import type { LoadFailure } from "@maple/views/data/load-failure"
 import { contextWindowStep } from "../../kit/route-window"
 import { acceptGrants } from "../../kit/session-grants"
-import { initialGrants, readsSessionGrants } from "../kit/grants"
 
 export type Return = PageReturn<Model, Message>
 
@@ -323,7 +322,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 	const search = route.search
 	const model: Model = {
 		search,
-		grants: initialGrants,
+		grants: [],
 		window: null,
 		windowZone: null,
 		nowMs: 0,
@@ -365,7 +364,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 		model,
 		commands: [
 			LoadSignalPresence({ orgId: context.orgId }),
-			...(readsSessionGrants ? [FetchHubSession({ orgId: context.orgId })] : []),
+			FetchHubSession({ orgId: context.orgId }),
 			resolveCommand(context, "Load"),
 			Command.mapMessage(FilterSections.ReadRemembered(), (message) =>
 				Message.GotFilterSectionsMessage({ message }),

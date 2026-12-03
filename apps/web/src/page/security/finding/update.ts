@@ -1,9 +1,7 @@
-import * as Policy from "@maple/domain/policy"
 import { Result, String as Str } from "effect"
 import { Command } from "foldkit"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import type { AppRoute } from "../../../route"
 import * as CopyButton from "@maple/views/ui/copy-button"
 import * as Field from "@maple/views/ui/field"
@@ -55,7 +53,7 @@ export const init = (route: SecurityFindingRoute, context: PageContext): Return 
 		targetId: route.targetId,
 		fingerprint: route.fingerprint,
 		nowMs: 0,
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		grants: [],
 		findings: Keyed.idle(),
 		targets: Keyed.idle(),
 		triage: initTriage(),
@@ -70,11 +68,7 @@ export const init = (route: SecurityFindingRoute, context: PageContext): Return 
 	])
 	return {
 		...loaded,
-		commands: [
-			ReadFindingClock(),
-			...(isClerkAuthEnabled ? [ReadFindingGrants()] : []),
-			...(loaded.commands ?? []),
-		],
+		commands: [ReadFindingClock(), ReadFindingGrants(), ...(loaded.commands ?? [])],
 	}
 }
 

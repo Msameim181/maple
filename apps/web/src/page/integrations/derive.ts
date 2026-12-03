@@ -97,8 +97,7 @@ export const settingsNavVisibility = (
 	model: Pick<Model, "grants" | "customer" | "hasDataSources">,
 	isClerk: boolean,
 ): Visibility => {
-	if (!isClerk)
-		return { isClerk, grants: Policy.allPermissions, canAccessDataPlatform: true, hasDataSources: true }
+	if (!isClerk) return { isClerk, grants: model.grants, canAccessDataPlatform: true, hasDataSources: true }
 	const hasByoc = AsyncData.getOrElse(
 		AsyncData.map(model.customer.data, hasBringYourOwnCloudAddOn),
 		() => false,

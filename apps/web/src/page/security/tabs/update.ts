@@ -1,4 +1,3 @@
-import * as Policy from "@maple/domain/policy"
 import type { SecurityAuditRun } from "@maple/domain/http"
 import type { SecurityAuditTargetId } from "@maple/domain/security-audit"
 import { Result, Array as Arr, String as Str } from "effect"
@@ -6,7 +5,6 @@ import { Command } from "foldkit"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
 import { integrationStatusKey } from "../../kit/integration-status-keys"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { AppRoute, hrefOf } from "../../../route"
 import type { SecurityFindingsSearch, SecurityRunsSearch } from "../../../route/search"
 import * as Select from "@maple/views/ui/select"
@@ -209,7 +207,7 @@ export const init = (route: SecurityTabsRoute, context: PageContext): Return => 
 		tab: tabOfRoute(route),
 		...searches,
 		nowMs: 0,
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		grants: [],
 		targets: Keyed.idle(),
 		runs: Keyed.idle(),
 		targetRuns: {},
@@ -235,11 +233,7 @@ export const init = (route: SecurityTabsRoute, context: PageContext): Return => 
 	])
 	return {
 		...loaded,
-		commands: [
-			ReadSecurityClock(),
-			...(isClerkAuthEnabled ? [ReadSecurityGrants()] : []),
-			...(loaded.commands ?? []),
-		],
+		commands: [ReadSecurityClock(), ReadSecurityGrants(), ...(loaded.commands ?? [])],
 	}
 }
 

@@ -1,9 +1,7 @@
-import * as Policy from "@maple/domain/policy"
 import { Option, Result } from "effect"
 import * as Keyed from "@maple/views/data/keyed"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { RESUME_COPY, sourcesListKey, sourcesUsageKey } from "../kit/data"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import {
 	FetchSourcesList,
 	FetchSourcesUsage,
@@ -50,7 +48,7 @@ export const init = (route: SourcesListRoute, context: PageContext): Return => {
 	const loaded = load(
 		{
 			nowMs: null,
-			grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+			grants: [],
 			list: Keyed.idle(),
 			usage: Keyed.idle(),
 			search: route.search.q ?? "",
@@ -61,11 +59,7 @@ export const init = (route: SourcesListRoute, context: PageContext): Return => {
 	)
 	return {
 		model: loaded.model,
-		commands: [
-			ReadSourcesClock(),
-			...(isClerkAuthEnabled ? [ReadSourcesGrants()] : []),
-			...(loaded.commands ?? []),
-		],
+		commands: [ReadSourcesClock(), ReadSourcesGrants(), ...(loaded.commands ?? [])],
 	}
 }
 

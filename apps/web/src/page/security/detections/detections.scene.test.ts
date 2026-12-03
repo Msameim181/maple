@@ -49,7 +49,7 @@ const names = (commands: ReadonlyArray<{ readonly name: string }> | undefined) =
 const LIST = "SecurityApiDetectionsList"
 
 /** The hosted product: the session, not the build, says what the viewer may read. */
-const init = () => enter(context, true)
+const init = () => enter(context)
 const ADMIN = Policy.allPermissions
 const ENGINEER = Policy.grantsOf(["org:engineer"])
 const table = role("table", { name: "Detections" })
@@ -90,8 +90,8 @@ describe("security detections", () => {
 		expect(names(init().commands)).not.toContain(LIST)
 	})
 
-	test("a self-hosted install has one role, so the list is asked for on entry", () => {
-		expect(names(enter(context, false).commands)).toContain(LIST)
+	test("the session's grants are read on entry in every auth mode", () => {
+		expect(names(init().commands)).toContain("ReadSecurityDetectionsGrants")
 	})
 
 	test("an engineer is told detections are for admins and nothing is asked of the API", () => {

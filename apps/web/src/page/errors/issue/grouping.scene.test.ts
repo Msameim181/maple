@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	ErrorIssueFingerprintGrouping,
@@ -17,8 +18,23 @@ import type { PageContext } from "../../contract"
 import { SplitOutFingerprint } from "./command"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { init, routeChanged, update } from "./update"
+import { init as initUnanswered, routeChanged, update } from "./update"
 import { groupingTab, ruleLabel } from "./view-grouping"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedFetchSession({ orgId: args[1].orgId, grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 // The Grouping tab reads only once it is open on a loaded issue, and its split and merge
 // settle with the server's message beside the row, or by reading the issue again.

@@ -10,9 +10,24 @@ import { PageOutMessage, type PageContext } from "../../contract"
 import { cardStatusOf } from "../derive"
 import { Message } from "../message"
 import type { Model } from "../model"
-import { init, update } from "../update"
+import { init as initUnanswered, update } from "../update"
 import { view as pageView } from "../view"
 import { FleetMessage } from "./fleet"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const orgId = Schema.decodeSync(OrgId)("org_acme")
 const context: PageContext = { orgId, pinnedNamespace: null, timeZone: "UTC" }

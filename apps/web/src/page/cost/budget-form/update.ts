@@ -1,11 +1,9 @@
 import { AlertDestinationId, AlertRuleId, type AlertSeverity } from "@maple/domain/http"
-import * as Policy from "@maple/domain/policy"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
 import * as Menu from "@maple/views/ui/menu"
 import { Array as Arr, Option, Result, Schema } from "effect"
 import { AsyncData, Command as FoldkitCommand } from "foldkit"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import type { AppRoute } from "../../../route"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { pickedDestination } from "../../kit/destination-picker"
@@ -46,10 +44,10 @@ const readExisting = (model: Model, context: PageContext, mode: Keyed.ReadMode):
 }
 
 /**
- * Entering the editor. `sessionDecides`: the hosted product, where the session says whether the
- * viewer may write budgets. Self-hosted has one role, which may.
+ * Entering the editor: the session says whether the
+ * viewer may write budgets, in every auth mode.
  */
-export const enter = (route: CostBudgetNewRoute, context: PageContext, sessionDecides: boolean): Return => {
+export const enter = (route: CostBudgetNewRoute, context: PageContext): Return => {
 	const named = route.search.budgetId
 	const editingId = named === undefined ? null : Option.getOrNull(decodeRuleId(named))
 	const model: Model = {
@@ -68,24 +66,20 @@ export const enter = (route: CostBudgetNewRoute, context: PageContext, sessionDe
 			warning: Menu.init(DESTINATION_MENU_IDS.warning),
 			critical: Menu.init(DESTINATION_MENU_IDS.critical),
 		},
-		grants: sessionDecides ? [] : Policy.allPermissions,
-		isGrantsRead: !sessionDecides,
+		grants: [],
+		isGrantsRead: false,
 		isGrantsUnknown: false,
 	}
 	return chain<Model, Message>(
 		{
 			model,
-			commands: [
-				...(sessionDecides ? [ReadBudgetFormGrants({ orgId: context.orgId })] : []),
-				FetchBudgetFormOptions(),
-			],
+			commands: [ReadBudgetFormGrants({ orgId: context.orgId }), FetchBudgetFormOptions()],
 		},
 		(entered) => readExisting(entered, context, "Load"),
 	)
 }
 
-export const init = (route: CostBudgetNewRoute, context: PageContext): Return =>
-	enter(route, context, isClerkAuthEnabled)
+export const init = enter
 
 // A change answers the server's last refusal: its message is about the form as it was.
 const withForm = (model: Model, patch: Partial<Form>): Return => ({

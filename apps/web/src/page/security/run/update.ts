@@ -1,10 +1,8 @@
-import * as Policy from "@maple/domain/policy"
 import type { SecurityAuditEvent } from "@maple/domain/http"
 import { Option, Result, Array as Arr } from "effect"
 import { AsyncData, Command } from "foldkit"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { AppRoute, hrefOf } from "../../../route"
 import * as Dialog from "@maple/views/ui/dialog"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
@@ -92,7 +90,7 @@ export const init = (route: SecurityRunRoute, context: PageContext): Return => {
 	const model: Model = {
 		runId: route.runId,
 		nowMs: 0,
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		grants: [],
 		run: Keyed.idle(),
 		events: Keyed.idle(),
 		eventLog: [],
@@ -127,11 +125,7 @@ export const init = (route: SecurityRunRoute, context: PageContext): Return => {
 	])
 	return {
 		...loaded,
-		commands: [
-			ReadRunClock(),
-			...(isClerkAuthEnabled ? [ReadRunGrants()] : []),
-			...(loaded.commands ?? []),
-		],
+		commands: [ReadRunClock(), ReadRunGrants(), ...(loaded.commands ?? [])],
 	}
 }
 

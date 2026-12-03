@@ -6,6 +6,7 @@ import { AsyncData, Submodel } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { button } from "@maple/views/ui/button"
 import { confirmDialog } from "@maple/views/ui/confirm-dialog"
+import { emptyMessage } from "@maple/views/ui/empty"
 import { personAvatar } from "@maple/views/ui/person-avatar"
 import { field, type FieldIds, fieldLabel, input, type FieldState } from "@maple/views/ui/field"
 import * as Field from "@maple/views/ui/field"
@@ -358,12 +359,27 @@ export const headerActions = Submodel.defineView<Model, Message, Readonly<{}>>((
 		gatedControl(h, model, "members:manage", (isDisabled) =>
 			button(
 				h,
-				{ size: "sm", isDisabled, attributes: isDisabled ? [] : [h.OnClick(Message.ClickedInvite())] },
-				[icon(h, "PlusIcon", { attributes: [h.DataAttribute("icon", "inline-start")] }), "Invite member"],
+				{
+					size: "sm",
+					isDisabled,
+					attributes: isDisabled ? [] : [h.OnClick(Message.ClickedInvite())],
+				},
+				[
+					icon(h, "PlusIcon", { attributes: [h.DataAttribute("icon", "inline-start")] }),
+					"Invite member",
+				],
 			),
 		),
 	]),
 )
+
+/**
+ * The self-hosted directory lists members to admins only and refuses (403) anyone else.
+ * shortcut: any failed read for a non-admin counts, since `DirectoryForbiddenError` reaches the page
+ * as an unexpected error; gate on the 403 once the directory errors are `HttpTaggedError`s.
+ */
+const isDirectoryRefusal = (model: Model): boolean =>
+	!isClerkAuthEnabled && !canManage(model) && AsyncData.isFailure(model.members)
 
 const membersSection = (h: H, model: Model, inputs: Inputs): Html => {
 	const data = AsyncData.getOrElse(model.members, () => null)
@@ -379,20 +395,22 @@ const membersSection = (h: H, model: Model, inputs: Inputs): Html => {
 			padded: false,
 		},
 		[
-			table(h, { className: "table-fixed" }, [
-				tableHeader(h, [
-					tableRow(h, [
-						tableHead(h, ["Member"]),
-						roleHead(h, canManage(model)),
-						tableHead(h, ["Joined"], cn(COLUMN.date, dateAlign(true))),
-						tableHead(h, [], COLUMN.actions),
+			isDirectoryRefusal(model)
+				? emptyMessage(h, { className: "p-6" }, ["Only admins can see the member list"])
+				: table(h, { className: "table-fixed" }, [
+						tableHeader(h, [
+							tableRow(h, [
+								tableHead(h, ["Member"]),
+								roleHead(h, canManage(model)),
+								tableHead(h, ["Joined"], cn(COLUMN.date, dateAlign(true))),
+								tableHead(h, [], COLUMN.actions),
+							]),
+						]),
+						tableBody(h, [
+							...(isLoading ? Arr.map([0, 1, 2], (index) => skeletonRow(h, true, index)) : []),
+							...Arr.flatMap(rows, (member) => memberRows(h, model, member, inputs)),
+						]),
 					]),
-				]),
-				tableBody(h, [
-					...(isLoading ? Arr.map([0, 1, 2], (index) => skeletonRow(h, true, index)) : []),
-					...Arr.flatMap(rows, (member) => memberRows(h, model, member, inputs)),
-				]),
-			]),
 			...(data !== null && hasMore(data)
 				? [loadMore(h, data.isFetchingMore, Message.ClickedLoadMoreMembers())]
 				: []),
@@ -592,7 +610,10 @@ const roleHelpDialog = (h: H, model: Model): Html =>
 				h.ul(
 					[h.Class("list-disc space-y-0.5 pl-4")],
 					Arr.map(scope.adds, (action) =>
-						h.li([h.Class(typographyClass({ size: "xs" })), h.Key(`${scope.role}-${action}`)], [action]),
+						h.li(
+							[h.Class(typographyClass({ size: "xs" })), h.Key(`${scope.role}-${action}`)],
+							[action],
+						),
 					),
 				),
 				...(index === roleScopes.length - 1

@@ -2,7 +2,6 @@ import { pickerStep } from "../kit/page-time"
 import { applySteps } from "../kit/keyed-step"
 import { chartEnvHandlers } from "@maple/views/charts/chart-env"
 import { DB_NODE_PREFIX } from "@maple/views/service-map/graph/service-map-utils"
-import * as Policy from "@maple/domain/policy"
 import { Option, String as Str } from "effect"
 import { AsyncData, Command } from "foldkit"
 import * as Chart from "@maple/views/charts/chart"
@@ -12,7 +11,6 @@ import * as ServiceMap from "@maple/views/service-map/map/service-map"
 import { sameFocus } from "@maple/views/service-map/map/state"
 import * as Select from "@maple/views/ui/select"
 import * as Tabs from "@maple/views/ui/tabs"
-import { isClerkAuthEnabled } from "../../platform/auth-mode"
 import type { PageContext } from "../contract"
 import { acceptGrants } from "../kit/session-grants"
 import { SignalPresenceData } from "@maple/views/data/signal-presence"
@@ -60,8 +58,8 @@ const toMap = (message: ServiceMap.Message) => Message.GotMapMessage({ message }
 
 export const init = (route: { readonly search: Search }, context: PageContext): Return => {
 	const model: Model = {
-		// None until the session answers; self-hosted mode has no session and holds every permission.
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		// None until the session answers.
+		grants: [],
 		search: route.search,
 		window: null,
 		windowZone: null,
@@ -95,7 +93,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 	return {
 		model,
 		commands: [
-			...(isClerkAuthEnabled ? [FetchServiceMapSession({ orgId: context.orgId })] : []),
+			FetchServiceMapSession({ orgId: context.orgId }),
 			LoadSignalPresence({ orgId: context.orgId }),
 			resolveCommand(model, context, "Load"),
 			ReadStored({ orgId: context.orgId }),

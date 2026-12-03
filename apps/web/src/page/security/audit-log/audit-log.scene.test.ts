@@ -31,7 +31,7 @@ const SOURCES = "SecurityApiAuditLogSources"
 
 const routeOf = (search: Search = {}) => AppRoute.SecurityAuditLog({ search })
 /** The hosted product: the session, not the build, says what the viewer may read. */
-const init = (route: ReturnType<typeof routeOf>, pageContext: PageContext) => enter(route, pageContext, true)
+const init = (route: ReturnType<typeof routeOf>, pageContext: PageContext) => enter(route, pageContext)
 const ADMIN = Policy.allPermissions
 const ENGINEER = Policy.grantsOf(["org:engineer"])
 const eventsTable = role("table", { name: "Audit events" })
@@ -87,8 +87,8 @@ describe("security audit log", () => {
 		expect(names(init(routeOf(), context).commands)).not.toContain(FIRST_PAGE)
 	})
 
-	test("a self-hosted install has one role, so the first page is asked for on entry", () => {
-		expect(names(enter(routeOf(), context, false).commands)).toContain(FIRST_PAGE)
+	test("the session's grants are read on entry in every auth mode", () => {
+		expect(names(init(routeOf(), context).commands)).toContain("ReadSecurityAuditLogGrants")
 	})
 
 	test("an engineer is told the log is for admins and nothing is asked of the API", () => {

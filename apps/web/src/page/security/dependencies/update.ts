@@ -1,10 +1,8 @@
-import * as Policy from "@maple/domain/policy"
 import type { DependencyFindingStatus, DependencyFindingTriageStatus } from "@maple/domain/dependency-scan"
 import { Option, Result, Array as Arr, String as Str } from "effect"
 import { AsyncData, Command } from "foldkit"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import type { AppRoute } from "../../../route"
 import * as Combobox from "@maple/views/ui/combobox"
 import * as Dialog from "@maple/views/ui/dialog"
@@ -93,7 +91,7 @@ const withRoute = (model: Model, route: SecurityDependenciesRoute): Model =>
 
 export const initialModel = (): Model => ({
 	nowMs: 0,
-	grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+	grants: [],
 	repositories: Keyed.idle(),
 	findings: Keyed.idle(),
 	statusSelect: Select.init("security-dependency-status", { value: "open", selectedIndex: 0 }),
@@ -118,11 +116,7 @@ export const init = (route: SecurityDependenciesRoute, context: PageContext): Re
 	const loaded = readAll(withRoute(initialModel(), route), context, "Load")
 	return {
 		...loaded,
-		commands: [
-			ReadDependenciesClock(),
-			...(isClerkAuthEnabled ? [ReadDependenciesGrants()] : []),
-			...(loaded.commands ?? []),
-		],
+		commands: [ReadDependenciesClock(), ReadDependenciesGrants(), ...(loaded.commands ?? [])],
 	}
 }
 

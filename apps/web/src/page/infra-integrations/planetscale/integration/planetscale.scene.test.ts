@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import { V2PlanetScaleIntegration } from "@maple/domain/http/v2"
 import { Result, Schema, Array as Arr } from "effect"
@@ -8,8 +9,23 @@ import { Message } from "../../../integrations/message"
 import { PlanetscaleMessage, SavePlanetscaleFeatures } from "./planetscale"
 import type { Model } from "../../../integrations/model"
 import { ReadClock, STATUS_READS } from "../../../integrations/command"
-import { init, update } from "../../../integrations/update"
+import { init as initUnanswered, update } from "../../../integrations/update"
 import { view as pageView } from "../../../integrations/view"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const orgId = Schema.decodeSync(OrgId)("org_acme")
 const context: PageContext = { orgId, pinnedNamespace: null, timeZone: "UTC" }

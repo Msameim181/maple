@@ -1,10 +1,8 @@
-import * as Policy from "@maple/domain/policy"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
 import * as Select from "@maple/views/ui/select"
 import { Array as Arr, String as Str } from "effect"
 import { Command } from "foldkit"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { AppRoute, hrefOf } from "../../../route"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { appendedPage, fetchingNext, freshLaterPages } from "../../kit/infinite-pages"
@@ -118,19 +116,15 @@ const withFilter = (search: Search, filter: keyof Search, value: string): Search
 }
 
 /**
- * Entering the page. `sessionDecides`: the hosted product, where the session says what the viewer
- * may read and nothing is asked before it answers. Self-hosted has one role and reads at once.
+ * Entering the page: the session says what the viewer
+ * may read and nothing is asked before it answers, in every auth mode.
  */
-export const enter = (
-	route: SecurityAuditLogRoute,
-	context: PageContext,
-	sessionDecides: boolean,
-): Return => {
+export const enter = (route: SecurityAuditLogRoute, context: PageContext): Return => {
 	const model: Model = {
 		search: route.search,
 		nowMs: 0,
-		grants: sessionDecides ? [] : Policy.allPermissions,
-		isGrantsRead: !sessionDecides,
+		grants: [],
+		isGrantsRead: false,
 		firstPage: Keyed.idle(),
 		sources: Keyed.idle(),
 		laterPages: freshPages(null, 0),
@@ -143,16 +137,12 @@ export const enter = (
 	}
 	const entered: Return = {
 		model,
-		commands: [
-			ReadAuditLogClock(),
-			...(sessionDecides ? [ReadAuditLogGrants({ orgId: context.orgId })] : []),
-		],
+		commands: [ReadAuditLogClock(), ReadAuditLogGrants({ orgId: context.orgId })],
 	}
 	return chain(entered, (next) => readAll(next, context, "Load"))
 }
 
-export const init = (route: SecurityAuditLogRoute, context: PageContext): Return =>
-	enter(route, context, isClerkAuthEnabled)
+export const init = enter
 
 /**
  * Same instance, other filters: the URL is the filter state, so the list follows it. The actor

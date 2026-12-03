@@ -1,4 +1,4 @@
-import type * as Policy from "@maple/domain/policy"
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	encodePublicId,
@@ -38,9 +38,24 @@ import {
 } from "../../integrations/embed"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { init, isSettingsDirty, routeChanged, sourceOf, update } from "./update"
+import { init as initUnanswered, isSettingsDirty, routeChanged, sourceOf, update } from "./update"
 import { breadcrumbsOf, view as pageView } from "./view"
 import { focusIdOf } from "../kit/shared"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const scrape = (message: PrometheusMessage) => IntegrationMessage.GotPrometheusMessage({ message })
 const awsMsg = (message: AwsMessage) => IntegrationMessage.GotAwsMessage({ message })
@@ -966,8 +981,18 @@ describe("integration focus", () => {
 				integration_id: encodePublicId(PublicIdPrefixes.awsConnection, connection),
 			}),
 		)
-		const withStatus = pageUpdate(
+		// The embedded integration reads the session itself.
+		const answered = pageUpdate(
 			model,
+			Message.GotConnectionMessage({
+				message: IntegrationMessage.CompletedLoadSession({
+					grants: Policy.allPermissions,
+					hasDataSources: true,
+				}),
+			}),
+		).model
+		const withStatus = pageUpdate(
+			answered,
 			Message.GotConnectionMessage({
 				message: IntegrationMessage.CompletedLoadAws({
 					key: model.connection?.statuses.aws.key ?? "",
