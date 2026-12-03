@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import { RETENTION_TABLE_TTL_DAYS } from "@maple/domain/http"
+import { Array as Arr, Order, Record as Rec, String as Str } from "effect"
 
 const script = fileURLToPath(new URL("../../../../../deploy/docker/scripts/retention-emergency.sh", import.meta.url))
 
@@ -14,8 +15,8 @@ describe("retention-emergency.sh", () => {
 	})
 
 	it("drops from the same raw tables as the sweep", () => {
-		const tables = execFileSync("bash", [script, "tables"], { encoding: "utf8" }).split("\n").filter(Boolean)
-		expect(tables.sort()).toEqual(Object.keys(RETENTION_TABLE_TTL_DAYS).sort())
+		const tables = Arr.filter(Str.split("\n")(execFileSync("bash", [script, "tables"], { encoding: "utf8" })), Boolean)
+		expect(Arr.sort(tables, Order.String)).toEqual(Arr.sort(Rec.keys(RETENTION_TABLE_TTL_DAYS), Order.String))
 	})
 
 	it("retries a drop the server refuses for size with the setting lifted", () => {
@@ -49,7 +50,7 @@ esac
 				stdio: ["ignore", "pipe", "pipe"],
 			})
 			expect(out).toContain("dropping org_aaa.traces 20200101")
-			const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n")
+			const calls = Str.split("\n")(Str.trim(readFileSync(join(dir, "calls"), "utf8")))
 			expect(calls).toHaveLength(2)
 			expect(calls[0]).not.toContain("--max_partition_size_to_drop=0")
 			expect(calls[1]).toContain("--max_partition_size_to_drop=0")

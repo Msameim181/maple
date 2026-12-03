@@ -36,7 +36,7 @@ describe("sweepOnce", () => {
 				{ url: "http://api.test/api/internal/retention/sweep", method: "POST", auth: "Bearer internal-token" },
 			])
 		}).pipe(
-			Effect.provide(Layer.mergeAll(Layer.succeed(ScraperEnv, env), Layer.succeed(HttpClient.HttpClient, client))),
+			Effect.provide([Layer.succeed(ScraperEnv, env), Layer.succeed(HttpClient.HttpClient, client)]),
 		)
 	})
 })

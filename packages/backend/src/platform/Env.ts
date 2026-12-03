@@ -430,7 +430,7 @@ const envConfig = Config.all({
 		Config.map(
 			Option.flatMap((raw) => {
 				const days = Math.floor(Number(raw))
-				return raw.trim() !== "" && days >= 1 ? Option.some(days) : Option.none()
+				return Str.trim(raw) !== "" && days >= 1 ? Option.some(days) : Option.none()
 			}),
 		),
 	),
@@ -438,7 +438,7 @@ const envConfig = Config.all({
 		Config.map(
 			Option.flatMap((raw) => {
 				const bytes = Math.floor(Number(raw))
-				return raw.trim() !== "" && Number.isSafeInteger(bytes) && bytes >= 1 ? Option.some(bytes) : Option.none()
+				return Str.trim(raw) !== "" && Number.isSafeInteger(bytes) && bytes >= 1 ? Option.some(bytes) : Option.none()
 			}),
 		),
 	),
@@ -446,7 +446,7 @@ const envConfig = Config.all({
 		Config.map(
 			Option.flatMap((raw) => {
 				const percent = Number(raw)
-				return raw.trim() !== "" && percent > 0 && percent < 100 ? Option.some(percent) : Option.none()
+				return Str.trim(raw) !== "" && percent > 0 && percent < 100 ? Option.some(percent) : Option.none()
 			}),
 		),
 	),

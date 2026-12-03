@@ -11,7 +11,7 @@ import {
 	RoleName,
 	type UserId,
 } from "@maple/domain/http"
-import { Context, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect"
+import { Array as Arr, Context, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Database } from "@maple/backend/platform/DatabaseLive"
 import { makeDbExecute } from "@maple/backend/platform/db-execute"
@@ -28,6 +28,8 @@ const notConfigured = () =>
 			"Self-hosted ClickHouse is not configured (MAPLE_SELFHOST_CLICKHOUSE_URL, MAPLE_SELFHOST_CLICKHOUSE_ADMIN_USER)",
 	})
 
+
+const decodeRow = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 export interface ClickHouseAdminApi {
 	/** Runs one statement as the ClickHouse admin; no database is selected. */
 	readonly exec: (sql: string) => Effect.Effect<void, DirectoryPersistenceError>
@@ -92,14 +94,14 @@ export class ClickHouseAdmin extends Context.Service<ClickHouseAdmin, ClickHouse
 
 			const query = Effect.fn("ClickHouseAdmin.query")(function* (sql: string) {
 				const text = yield* send(`${sql} FORMAT JSONEachRow`)
-				return yield* Effect.try({
-					try: () =>
-						text
-							.split("\n")
-							.filter((line) => line.length > 0)
-							.map((line) => JSON.parse(line) as Record<string, unknown>),
-					catch: () => new DirectoryPersistenceError({ message: "ClickHouse returned unreadable rows" }),
-				})
+				return yield* Effect.forEach(
+					Arr.filter(Str.split("\n")(text), (line) => line.length > 0),
+					(line) => decodeRow(line),
+				).pipe(
+					Effect.mapError(
+						() => new DirectoryPersistenceError({ message: "ClickHouse returned unreadable rows" }),
+					),
+				)
 			})
 
 			return { exec, query } satisfies ClickHouseAdminApi

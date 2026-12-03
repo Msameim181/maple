@@ -11,12 +11,11 @@ import {
 	OrgStorageResponse,
 	OrgStorageTable,
 	RETENTION_TABLE_TTL_DAYS,
-	type RoleName,
 	type UserId,
 } from "@maple/domain/http"
 import { IsoDateTimeString } from "@maple/primitives"
 import * as Policy from "@maple/domain/policy"
-import { Clock, Context, Effect, Layer, Option, Schema, Array as Arr } from "effect"
+import { Clock, Context, Effect, Layer, Option, Order, Schema, Array as Arr, Record as Rec, String as Str } from "effect"
 import { Database } from "@maple/backend/platform/DatabaseLive"
 import { makeDbExecute } from "@maple/backend/platform/db-execute"
 import { Env } from "@maple/backend/platform/Env"
@@ -32,7 +31,7 @@ const ORG_DATABASE = /^org_[a-z0-9_]+$/u
 /** Daily partitions (`toDate(...)`) have partition_id like `20261101` (`partition` reads `2026-11-01`, which `DROP PARTITION ID` rejects); anything else is never dropped. */
 const DAILY_PARTITION = /^\d{8}$/u
 /** The table allowlist: raw tables only, never input. */
-const SWEEP_TABLES = Object.keys(RETENTION_TABLE_TTL_DAYS) as ReadonlyArray<keyof typeof RETENTION_TABLE_TTL_DAYS>
+const SWEEP_TABLES = Rec.keys(RETENTION_TABLE_TTL_DAYS) as ReadonlyArray<keyof typeof RETENTION_TABLE_TTL_DAYS>
 
 export type DropReason = "age" | "size" | "disk"
 
@@ -44,19 +43,26 @@ interface Part {
 }
 
 const parseParts = (rows: ReadonlyArray<Record<string, unknown>>): ReadonlyArray<Part> =>
-	rows
-		.map((r) => ({ db: String(r.database), table: String(r.table), partition: String(r.partition), bytes: Number(r.bytes) }))
-		.filter((p) => ORG_DATABASE.test(p.db))
+	Arr.filter(
+		Arr.map(rows, (r) => ({ db: String(r.database), table: String(r.table), partition: String(r.partition), bytes: Number(r.bytes) })),
+		(p) => ORG_DATABASE.test(p.db),
+	)
 
 const isDailyRaw = (p: Part) =>
 	DAILY_PARTITION.test(p.partition) && (SWEEP_TABLES as ReadonlyArray<string>).includes(p.table)
 
 /** Calendar arithmetic on a YYYYMMDD id, so it holds in any server timezone. */
 const minusDays = (id: string, days: number) =>
-	new Date(Date.UTC(Number(id.slice(0, 4)), Number(id.slice(4, 6)) - 1, Number(id.slice(6, 8)) - days))
-		.toISOString()
-		.slice(0, 10)
-		.replaceAll("-", "")
+	Str.replaceAll("-", "")(
+		Str.slice(0, 10)(
+			new Date(
+				Date.UTC(Number(Str.slice(0, 4)(id)), Number(Str.slice(4, 6)(id)) - 1, Number(Str.slice(6, 8)(id)) - days),
+			).toISOString(),
+		),
+	)
+
+/** Oldest partition first. */
+const byPartition: Order.Order<Part> = Order.mapInput(Order.String, (p: Part) => p.partition)
 
 /**
  * Size and disk candidates, oldest partition first (largest table breaks ties). Never today's
@@ -65,23 +71,23 @@ const minusDays = (id: string, days: number) =>
 const droppable = (parts: ReadonlyArray<Part>, today: string): ReadonlyArray<Part> => {
 	const newest = new Map<string, string>()
 	const tableBytes = new Map<string, number>()
-	const daily = parts.filter(isDailyRaw)
+	const daily = Arr.filter(parts, isDailyRaw)
 	for (const p of daily) {
 		const key = `${p.db}.${p.table}`
 		if (p.partition > (newest.get(key) ?? "")) newest.set(key, p.partition)
 		tableBytes.set(key, (tableBytes.get(key) ?? 0) + p.bytes)
 	}
-	return daily
-		.filter((p) => p.partition < today && p.partition !== newest.get(`${p.db}.${p.table}`))
-		.sort(
-			(a, b) =>
-				a.partition.localeCompare(b.partition) ||
-				(tableBytes.get(`${b.db}.${b.table}`) ?? 0) - (tableBytes.get(`${a.db}.${a.table}`) ?? 0),
-		)
+	const largestTableFirst = Order.flip(
+		Order.mapInput(Order.Number, (p: Part) => tableBytes.get(`${p.db}.${p.table}`) ?? 0),
+	)
+	return Arr.sort(
+		Arr.filter(daily, (p) => p.partition < today && p.partition !== newest.get(`${p.db}.${p.table}`)),
+		Order.combine(byPartition, largestTableFirst),
+	)
 }
 
 /** The org id of an `org_<slug>` database; slugs never contain `_`, so the mapping is one to one. */
-const orgIdOfDatabase = (db: string) => db.slice(4).replaceAll("_", "-")
+const orgIdOfDatabase = (db: string) => Str.replaceAll("_", "-")(Str.slice(4)(db))
 
 const persistence = (error: unknown) =>
 	new OrgClickHouseSettingsPersistenceError({
@@ -180,7 +186,8 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 
 			const get = Effect.fn("RetentionService.get")(function* (orgId: OrgId, permissions: Policy.Grants) {
 				yield* requireAdmin(permissions)
-				return toResponse(yield* selectRow(orgId))
+				const row = yield* selectRow(orgId)
+				return toResponse(row)
 			})
 
 			const set = Effect.fn("RetentionService.set")(function* (
@@ -218,7 +225,8 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 							}),
 					),
 				)
-				return toResponse(yield* selectRow(orgId))
+				const row = yield* selectRow(orgId)
+				return toResponse(row)
 			})
 
 			const storageOf = (orgId: OrgId) =>
@@ -228,7 +236,7 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 						`SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes, uniqExact(partition_id) AS partitions, min(partition_id) AS oldest FROM system.parts WHERE database = '${name}' AND active GROUP BY table ORDER BY bytes DESC`,
 					)
 					const tables = Arr.map(rows, (row) => {
-						const oldest = String(row.oldest ?? "")
+						const oldest = typeof row.oldest === "string" ? row.oldest : ""
 						return new OrgStorageTable({
 							table: String(row.table),
 							rows: Number(row.rows),
@@ -250,12 +258,12 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 			) {
 				yield* requireAdmin(permissions)
 				return yield* storageOf(orgId).pipe(
-					Effect.catchTag("@maple/http/errors/OrgClickHouseSettingsValidationError", (e) =>
-						Effect.fail(new OrgClickHouseSettingsPersistenceError({ message: e.message })),
-					),
-					Effect.catchTag("@maple/http/errors/DirectoryPersistenceError", (e) =>
-						Effect.fail(new OrgClickHouseSettingsPersistenceError({ message: e.message })),
-					),
+					Effect.catchTags({
+						"@maple/http/errors/OrgClickHouseSettingsValidationError": (e) =>
+							Effect.fail(new OrgClickHouseSettingsPersistenceError({ message: e.message })),
+						"@maple/http/errors/DirectoryPersistenceError": (e) =>
+							Effect.fail(new OrgClickHouseSettingsPersistenceError({ message: e.message })),
+					}),
 				)
 			})
 
@@ -291,7 +299,8 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 					let count = 0
 					for (const p of droppable(parts, today)) {
 						if (done(freed) || count >= limit) break
-						out.push(yield* dropPart(p, reason, dryRun))
+						const drop = yield* dropPart(p, reason, dryRun)
+						out.push(drop)
 						freed += p.bytes
 						count += 1
 					}
@@ -313,26 +322,29 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 			const sweepOrg = (orgId: OrgId, maxAgeDays: number | null, maxBytes: number | null, today: string, dryRun: boolean) =>
 				Effect.gen(function* () {
 					const name = yield* dbNameFor(orgId)
-					let parts = parseParts(
-						yield* admin.query(
-							`SELECT database, table, partition_id AS partition, sum(bytes_on_disk) AS bytes FROM system.parts WHERE database = '${name}' AND active GROUP BY database, table, partition_id`,
-						),
+					const rows = yield* admin.query(
+						`SELECT database, table, partition_id AS partition, sum(bytes_on_disk) AS bytes FROM system.parts WHERE database = '${name}' AND active GROUP BY database, table, partition_id`,
 					)
+					let parts = parseParts(rows)
 					const dropped: Array<DroppedPartition> = []
 					if (maxAgeDays !== null) {
-						const expired = parts
-							.filter((p) => {
+						const expired = Arr.sort(
+							Arr.filter(parts, (p) => {
 								if (!isDailyRaw(p)) return false
 								// A larger N than the shipped TTL has no effect: the TTL already removes that data.
 								const days = Math.min(maxAgeDays, RETENTION_TABLE_TTL_DAYS[p.table as keyof typeof RETENTION_TABLE_TTL_DAYS])
 								return p.partition < minusDays(today, days)
-							})
-							.sort((a, b) => a.partition.localeCompare(b.partition))
-						for (const p of expired) dropped.push(yield* dropPart(p, "age", dryRun))
-						parts = parts.filter((p) => !expired.includes(p))
+							}),
+							byPartition,
+						)
+						for (const p of expired) {
+							const drop = yield* dropPart(p, "age", dryRun)
+							dropped.push(drop)
+						}
+						parts = Arr.filter(parts, (p) => !expired.includes(p))
 					}
 					if (maxBytes !== null) {
-						const total = parts.reduce((sum, p) => sum + p.bytes, 0)
+						const total = Arr.reduce(parts, 0, (sum, p) => sum + p.bytes)
 						yield* dropOldest(parts, today, "size", dryRun, (freed) => total - freed <= maxBytes, Infinity, dropped)
 					}
 					return dropped
@@ -353,11 +365,10 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 						Effect.annotateLogs({ freePercent: (free / total) * 100, minFreePercent }),
 					)
 					const target = ((minFreePercent + DISK_MARGIN_PERCENT) / 100) * total
-					const parts = parseParts(
-						yield* admin.query(
-							"SELECT database, table, partition_id AS partition, sum(bytes_on_disk) AS bytes FROM system.parts WHERE startsWith(database, 'org_') AND active GROUP BY database, table, partition_id",
-						),
+					const rows = yield* admin.query(
+						"SELECT database, table, partition_id AS partition, sum(bytes_on_disk) AS bytes FROM system.parts WHERE startsWith(database, 'org_') AND active GROUP BY database, table, partition_id",
 					)
+					const parts = parseParts(rows)
 					yield* dropOldest(parts, today, "disk", dryRun, (freed) => free + freed >= target, MAX_DISK_DROPS, out)
 					return out
 				}).pipe(
@@ -373,7 +384,7 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 				const dryRun = options?.dryRun === true
 				const nowMs = yield* Clock.currentTimeMillis
 				const rows = yield* dbExecute((db) => db.run(PG.from(OrgRetentionSettings).select()))
-				const limits = rows.map((row) => ({
+				const limits = Arr.map(rows, (row) => ({
 					row,
 					days:
 						row.maxAgeDays === null || instanceMax === null
@@ -387,7 +398,7 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 								? Number(row.maxBytes)
 								: Math.min(Number(row.maxBytes), instanceMaxBytes),
 				}))
-				if (minFreePercent === null && limits.every((l) => l.days === null && l.bytes === null)) return []
+				if (minFreePercent === null && Arr.every(limits, (l) => l.days === null && l.bytes === null)) return []
 				const today = yield* serverToday
 				// Disk first: it is the emergency, and the org passes then read what is left.
 				const diskDrops = yield* diskPass(today, dryRun)
@@ -395,7 +406,7 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 				const handled = new Set<string>()
 				for (const { row, days, bytes } of limits) {
 					const name = orgDatabaseName(row.orgId)
-					const disk = diskDrops.filter((d) => d.database === name)
+					const disk = Arr.filter(diskDrops, (d) => d.database === name)
 					if (days === null && bytes === null) continue
 					handled.add(name)
 					// One org failing (database gone, ClickHouse down) must not stop the others.
@@ -404,7 +415,7 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 						Effect.catch((e: { readonly message: string }) =>
 							Effect.logWarning("Retention sweep failed for org").pipe(
 								Effect.annotateLogs({ orgId: row.orgId, error: e.message }),
-								Effect.as({ dropped: disk as ReadonlyArray<DroppedPartition>, error: e.message as string | null }),
+								Effect.as({ dropped: disk, error: e.message }),
 							),
 						),
 					)
@@ -419,9 +430,9 @@ export class RetentionService extends Context.Service<RetentionService, Retentio
 						)
 				}
 				// Disk drops in databases of orgs with no limit of their own.
-				for (const name of new Set(diskDrops.map((d) => d.database)))
+				for (const name of new Set(Arr.map(diskDrops, (d) => d.database)))
 					if (!handled.has(name))
-						reports.push({ orgId: orgIdOfDatabase(name), dropped: diskDrops.filter((d) => d.database === name), error: null })
+						reports.push({ orgId: orgIdOfDatabase(name), dropped: Arr.filter(diskDrops, (d) => d.database === name), error: null })
 				return reports
 			})
 

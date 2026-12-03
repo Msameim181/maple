@@ -102,8 +102,10 @@ const nativeAccount = (h: H, model: Model, person: AccountPerson, timeZone: stri
 			keyValue(h, { label: "Name" }, [person.name ?? person.email]),
 			keyValue(h, { label: "Email" }, [person.email]),
 		]),
-		hstack(h, { gap: "2", wrap: true, className: "pt-3" }, [
-			...Arr.map(ACTIONS, (entry) =>
+		hstack(
+			h,
+			{ gap: "2", wrap: true, className: "pt-3" },
+			Arr.map(ACTIONS, (entry) =>
 				button(
 					h,
 					{
@@ -117,7 +119,7 @@ const nativeAccount = (h: H, model: Model, person: AccountPerson, timeZone: stri
 					[entry.label],
 				),
 			),
-		]),
+		),
 	]),
 	sessionsSection(h, model, timeZone),
 	// Root (IT) only: the update step drops the URL for everyone else.
