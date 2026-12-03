@@ -26,8 +26,6 @@ import {
 import { incidentOf, investigationPayload } from "./derive"
 import { Message } from "./message"
 import type { Model } from "./model"
-import * as Policy from "@maple/domain/policy"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { acceptGrants } from "../../kit/session-grants"
 
 type Return = PageReturn<Model, Message>
@@ -129,8 +127,8 @@ export const init = (route: AnomalyRoute, context: PageContext): Return => {
 	const model: Model = {
 		incidentId: route.incidentId,
 		nowMs: 0,
-		// None until the session answers; self-hosted mode has no session and holds every permission.
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		// None until the session answers.
+		grants: [],
 		incident: Keyed.idle(),
 		timeseries: Keyed.idle(),
 		linkedIssue: Keyed.idle(),
@@ -149,7 +147,7 @@ export const init = (route: AnomalyRoute, context: PageContext): Return => {
 		model: loaded.model,
 		commands: [
 			ReadAnomalyClock(),
-			...(isClerkAuthEnabled ? [FetchAnomalySession({ orgId: context.orgId })] : []),
+			FetchAnomalySession({ orgId: context.orgId }),
 			...(loaded.commands ?? []),
 			LoadChartRuntime(),
 		],

@@ -107,7 +107,7 @@ const formStep = (model: FormPage.Model, message: FormPage.Message) =>
 	FormUpdate.update(model, message, CONTEXT)
 
 const listFor = (state: LabState): Step<ListPage.Model, ListPage.Message> => {
-	const entered = ListUpdate.enter(CONTEXT, true).model
+	const entered = ListUpdate.enter(CONTEXT).model
 	const grants = () =>
 		ListPage.Message.CompletedReadGrants({ orgId: ORG, grants: state === "viewer" ? MEMBER : ENGINEER })
 	const answered = (model: ListPage.Model) =>
@@ -140,11 +140,7 @@ const searchFor = (state: LabState): CostBudgetNewSearch =>
 			: {}
 
 const formFor = (state: LabState): Step<FormPage.Model, FormPage.Message> => {
-	const entered = FormUpdate.enter(
-		AppRoute.CostBudgetNew({ search: searchFor(state) }),
-		CONTEXT,
-		true,
-	).model
+	const entered = FormUpdate.enter(AppRoute.CostBudgetNew({ search: searchFor(state) }), CONTEXT).model
 	const edited = BUDGETS.budgets[1]
 	return fold(entered, formStep, [
 		() =>

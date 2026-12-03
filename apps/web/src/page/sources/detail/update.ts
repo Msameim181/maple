@@ -1,6 +1,5 @@
 import { chartEnvHandlers } from "@maple/views/charts/chart-env"
 import type { V2Source } from "@maple/domain/http/v2"
-import * as Policy from "@maple/domain/policy"
 import { Option, Result, String as Str, Array as Arr } from "effect"
 import { AsyncData, Command } from "foldkit"
 import * as Chart from "@maple/views/charts/chart"
@@ -49,7 +48,6 @@ import {
 	RollSourceToken,
 	SaveSource,
 } from "./command"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { Message } from "./message"
 import { canManage, type Model, type SettingsForm } from "./model"
 
@@ -208,7 +206,7 @@ export const init = (route: SourceRoute, context: PageContext): Return => {
 	const model: Model = {
 		sourceId: Option.getOrNull(fromPublicSourceId(route.sourceId)),
 		tab: route.search.tab ?? "overview",
-		grants: isClerkAuthEnabled ? null : Policy.allPermissions,
+		grants: null,
 		nowMs: null,
 		list: Keyed.idle(),
 		usage: Keyed.idle(),
@@ -229,12 +227,7 @@ export const init = (route: SourceRoute, context: PageContext): Return => {
 	const loaded = loadList(model, context, "Load")
 	return {
 		model: loaded.model,
-		commands: [
-			ReadSourceClock(),
-			...(isClerkAuthEnabled ? [ReadSourceGrants()] : []),
-			runtime,
-			...(loaded.commands ?? []),
-		],
+		commands: [ReadSourceClock(), ReadSourceGrants(), runtime, ...(loaded.commands ?? [])],
 	}
 }
 

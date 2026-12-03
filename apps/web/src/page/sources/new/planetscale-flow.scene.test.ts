@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	encodePublicId,
@@ -15,9 +16,24 @@ import { ScrollToTop } from "./command"
 import { Message } from "./message"
 import { PlanetscaleMessage } from "../../infra-integrations/planetscale/integration/planetscale"
 import type { Model } from "./model"
-import { init, update } from "./update"
+import { init as initUnanswered, update } from "./update"
 import { view as pageView } from "./view"
 import { Message as IntegrationMessage } from "../../integrations/embed"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const context: PageContext = {
 	orgId: Schema.decodeSync(OrgId)("org_acme"),

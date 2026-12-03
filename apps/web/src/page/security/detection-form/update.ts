@@ -1,11 +1,9 @@
 import { AlertDestinationId, AlertRuleId } from "@maple/domain/http"
-import * as Policy from "@maple/domain/policy"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
 import * as Menu from "@maple/views/ui/menu"
 import { Array as Arr, Option, Result, Schema } from "effect"
 import { AsyncData, Command as FoldkitCommand } from "foldkit"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import type { AppRoute } from "../../../route"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { pickedDestination } from "../../kit/destination-picker"
@@ -49,14 +47,10 @@ const readExisting = (model: Model, context: PageContext, mode: Keyed.ReadMode):
 			)
 
 /**
- * Entering the editor. `sessionDecides`: the hosted product, where the session says what the
- * viewer may do and nothing is asked before it answers. Self-hosted has one role and reads at once.
+ * Entering the editor: the session says what the
+ * viewer may do and nothing is asked before it answers, in every auth mode.
  */
-export const enter = (
-	route: SecurityDetectionNewRoute,
-	context: PageContext,
-	sessionDecides: boolean,
-): Return => {
+export const enter = (route: SecurityDetectionNewRoute, context: PageContext): Return => {
 	const named = route.search.detectionId
 	const editingId = named === undefined ? null : Option.getOrNull(decodeRuleId(named))
 	const model: Model = {
@@ -73,18 +67,17 @@ export const enter = (
 		saveFailure: null,
 		destinations: null,
 		destinationMenu: Menu.init(DESTINATION_MENU_ID),
-		grants: sessionDecides ? [] : Policy.allPermissions,
-		isGrantsRead: !sessionDecides,
+		grants: [],
+		isGrantsRead: false,
 	}
 	const entered: Return = {
 		model,
-		commands: sessionDecides ? [ReadDetectionFormGrants({ orgId: context.orgId })] : [],
+		commands: [ReadDetectionFormGrants({ orgId: context.orgId })],
 	}
 	return chain(entered, (next) => readExisting(next, context, "Load"))
 }
 
-export const init = (route: SecurityDetectionNewRoute, context: PageContext): Return =>
-	enter(route, context, isClerkAuthEnabled)
+export const init = enter
 
 // A change answers the server's last refusal: its message is about the form as it was.
 const withForm = (model: Model, patch: Partial<Form>): Return => ({

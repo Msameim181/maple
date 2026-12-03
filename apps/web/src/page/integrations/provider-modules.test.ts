@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	LinearIntegrationStatus,
@@ -51,13 +52,28 @@ import { VercelMessage } from "../infra-integrations/vercel/integration/vercel"
 import { PlanetscaleMessage } from "../infra-integrations/planetscale/integration/planetscale"
 import { CloudflareMessage } from "../infra-integrations/cloudflare/integration/cloudflare"
 import { VERCEL_STATUS } from "../../lab/vercel-infra-fixtures"
-import { init, update } from "./update"
+import { init as initUnanswered, update } from "./update"
 import { clickedConnect, closedPopup, receivedCallback, receivedRelay } from "./update-connect"
 import { GithubMessage } from "./github"
 import { PrometheusMessage } from "./prometheus"
 import { AwsMessage } from "../infra-integrations/aws/integration/aws"
 import { GcpMessage } from "../infra-integrations/gcp/integration/gcp"
 import { view as pageView } from "./view"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const context: PageContext = {
 	orgId: Schema.decodeSync(OrgId)("org_acme"),

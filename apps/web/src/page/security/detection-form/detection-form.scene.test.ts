@@ -63,7 +63,7 @@ const issues = selector('[aria-label="Fix before saving"]')
 
 const routeOf = (search: Model["search"] = {}) => AppRoute.SecurityDetectionNew({ search })
 /** The hosted product: the session, not the build, says what the viewer may do. */
-const init = (search: Model["search"] = {}) => enter(routeOf(search), context, true)
+const init = (search: Model["search"] = {}) => enter(routeOf(search), context)
 
 const steps = (model: Model, messages: ReadonlyArray<Message>): Model =>
 	Arr.reduce(messages, model, (current, message) => pageUpdate(current, message).model)

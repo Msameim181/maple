@@ -29,9 +29,24 @@ import { integrationOfSearch } from "./catalog"
 import { cardStatusOf } from "./derive"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { init, routeChanged, update } from "./update"
+import { init as initUnanswered, routeChanged, update } from "./update"
 import { view as pageView } from "./view"
 import { toLoadFailure } from "@maple/views/data/load-failure"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const MEMBER = Policy.grantsOf(["org:member"])
 

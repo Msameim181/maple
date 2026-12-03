@@ -450,7 +450,7 @@ const detections = (
 		answers?: ReadonlyArray<(model: DetectionsPage.Model) => DetectionsPage.Message>
 	}> = {},
 ): DetectionsStep => {
-	const entered = DetectionsUpdate.enter(context, true)
+	const entered = DetectionsUpdate.enter(context)
 	return fold<DetectionsPage.Model, DetectionsPage.Message>(
 		{ model: entered.model, commands: entered.commands ?? [] },
 		(model, message) => DetectionsUpdate.update(model, message, context),
@@ -476,7 +476,7 @@ const detectionForm = (
 	search: SecurityDetectionNewSearch,
 	answers: ReadonlyArray<(model: DetectionFormPage.Model) => DetectionFormPage.Message> = [],
 ): DetectionFormStep => {
-	const entered = DetectionFormUpdate.enter(AppRoute.SecurityDetectionNew({ search }), context, true)
+	const entered = DetectionFormUpdate.enter(AppRoute.SecurityDetectionNew({ search }), context)
 	return fold<DetectionFormPage.Model, DetectionFormPage.Message>(
 		{ model: entered.model, commands: entered.commands ?? [] },
 		(model, message) => DetectionFormUpdate.update(model, message, context),

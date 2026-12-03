@@ -75,7 +75,6 @@ import {
 } from "./writes"
 import { isIssueSeverity } from "../../kit/issue-severity"
 import { acceptGrants } from "../../kit/session-grants"
-import { initialGrants, readsSessionGrants } from "../kit/grants"
 import {
 	clickedMergeSimilar,
 	clickedSplitOut,
@@ -240,7 +239,7 @@ export const init = (
 	const model: Model = {
 		issueId: route.issueId,
 		search: route.search,
-		grants: initialGrants,
+		grants: [],
 		window: null,
 		nowMs: 0,
 		leaseNowMs: 0,
@@ -304,7 +303,7 @@ export const init = (
 		model: reads.model,
 		commands: [
 			resolveCommand(model.search, context, "Load"),
-			...(readsSessionGrants ? [FetchIssueSession({ orgId: context.orgId })] : []),
+			FetchIssueSession({ orgId: context.orgId }),
 			...(reads.commands ?? []),
 			LoadChartRuntime(),
 		],

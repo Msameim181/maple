@@ -1,12 +1,10 @@
 import type { AlertRuleId, AuditDetection } from "@maple/domain/http"
-import * as Policy from "@maple/domain/policy"
 import * as Keyed from "@maple/views/data/keyed"
 import type { LoadFailure } from "@maple/views/data/load-failure"
 import { requestKey } from "@maple/views/data/request-key"
 import * as Dialog from "@maple/views/ui/dialog"
 import { Array as Arr, Option, Result } from "effect"
 import { Command as FoldkitCommand } from "foldkit"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import type { AppRoute } from "../../../route"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { chain, slotStep } from "../../kit/keyed-step"
@@ -38,13 +36,13 @@ const readList = (model: Model, context: PageContext, mode: Keyed.ReadMode): Ret
 			)
 
 /**
- * Entering the page. `sessionDecides`: the hosted product, where the session says what the viewer
- * may read and nothing is asked before it answers. Self-hosted has one role and reads at once.
+ * Entering the page: the session says what the viewer
+ * may read and nothing is asked before it answers, in every auth mode.
  */
-export const enter = (context: PageContext, sessionDecides: boolean): Return => {
+export const enter = (context: PageContext): Return => {
 	const model: Model = {
-		grants: sessionDecides ? [] : Policy.allPermissions,
-		isGrantsRead: !sessionDecides,
+		grants: [],
+		isGrantsRead: false,
 		list: Keyed.idle(),
 		togglingIds: [],
 		confirmDeleteId: null,
@@ -53,13 +51,12 @@ export const enter = (context: PageContext, sessionDecides: boolean): Return => 
 	}
 	const entered: Return = {
 		model,
-		commands: sessionDecides ? [ReadDetectionsGrants({ orgId: context.orgId })] : [],
+		commands: [ReadDetectionsGrants({ orgId: context.orgId })],
 	}
 	return chain(entered, (next) => readList(next, context, "Load"))
 }
 
-export const init = (_route: SecurityDetectionsRoute, context: PageContext): Return =>
-	enter(context, isClerkAuthEnabled)
+export const init = (_route: SecurityDetectionsRoute, context: PageContext): Return => enter(context)
 
 const errorToast = (title: string, failure: LoadFailure): PageOutMessage =>
 	PageOutMessage.RequestedToast({ type: "error", title, description: failure.message })

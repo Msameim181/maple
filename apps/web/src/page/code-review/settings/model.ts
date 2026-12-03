@@ -21,7 +21,7 @@ export type SavePurpose = typeof SavePurpose.Type
 export const Model = Schema.Struct({
 	settings: KeyedSchema(GithubPrReviewSettingsResponse, LoadFailure),
 	githubStatus: KeyedSchema(GithubIntegrationStatus, LoadFailure),
-	/** Whether the viewer is an org admin: always true self-hosted; the session's roles under Clerk. */
+	/** Whether the viewer is an org admin: from the session's grants. */
 	grants: Schema.Array(Policy.PermissionName),
 	modelSelect: Select.Model,
 	isSavingModel: Schema.Boolean,

@@ -2,7 +2,7 @@ import * as Policy from "@maple/domain/policy"
 import { AsyncData } from "foldkit"
 import { Result, Array as Arr, Option } from "effect"
 import { expect as expectView, given, role, scene, selector, text, withViewInputs } from "foldkit/scene"
-import { DirectoryMember, DirectoryUser } from "@maple/domain/http"
+import { DirectoryForbiddenError, DirectoryMember, DirectoryUser } from "@maple/domain/http"
 import { UserId } from "@maple/domain"
 import { Schema } from "effect"
 import { describe, expect, test } from "vitest"
@@ -47,6 +47,33 @@ describe("members tab", () => {
 		const asMember = names(Policy.grantsOf(["org:member"]))
 		expect(asMember).not.toContain("FetchClerkInvitations")
 		expect(asMember).toContain("FetchMembersAdminName")
+	})
+
+	// Tests run without Clerk: the self-hosted directory refuses its member list to a non-admin.
+	test("a member the directory refuses the list to is told only admins see it", () => {
+		const withOrg = update(
+			init(Policy.grantsOf(["org:member"])).model,
+			Message.CompletedFetchOrganization({ name: "Acme" }),
+		).model
+		const refused = update(
+			withOrg,
+			Message.CompletedFetchMembers({
+				page: 1,
+				generation: 0,
+				result: Result.fail(
+					toLoadFailure(new DirectoryForbiddenError({ message: "Only admins can list members" })),
+				),
+			}),
+		).model
+		scene(
+			{
+				update: (model: Model, message: Message) => update(model, message),
+				view: withViewInputs(view, { nowMs: 0, timeZone: "UTC", isKnownMember: true })(),
+			},
+			given(refused),
+			expectView(text("Only admins can see the member list")).toExist(),
+			expectView(role("table")).not.toExist(),
+		)
 	})
 
 	test("a failed Load more keeps the rows and frees the button for another try", () => {
@@ -244,7 +271,13 @@ describe("members from the self-hosted directory", () => {
 		role: "org:admin" | "org:member",
 	) =>
 		new DirectoryMember({
-			user: new DirectoryUser({ id: Schema.decodeSync(UserId)(id), email, name, lastSeenAt: 0, emailVerified: true }),
+			user: new DirectoryUser({
+				id: Schema.decodeSync(UserId)(id),
+				email,
+				name,
+				lastSeenAt: 0,
+				emailVerified: true,
+			}),
 			role,
 		})
 

@@ -79,7 +79,7 @@ export type Visibility = Readonly<{
 	isClerk: boolean
 	/** Self-hosted with the OIDC directory: members are managed here too. */
 	isDirectory?: boolean
-	/** The session's permissions: every one off Clerk, none until the session answers. */
+	/** The session's permissions: none until the session answers. */
 	grants: ReadonlyArray<Policy.Permission>
 	canAccessDataPlatform: boolean
 	/** The org's `dataSources` rollout flag. */
@@ -95,10 +95,6 @@ const isVisible = (id: string, visibility: Visibility): boolean => {
 	if (id === "sso") return visibility.isClerk
 	// Clerk refuses a member reading the domains, so the tab is for admins only.
 	if (id === "domains") return visibility.isClerk && Policy.can(visibility.grants, "organization:manage")
-	if (!visibility.isClerk) return true
-	if (id === "data-platform")
-		return visibility.canAccessDataPlatform || visibility.isDataPlatformLocked === true
-	if (id === "data-sources") return visibility.hasDataSources
 	if (id === "audit-log") return Policy.can(visibility.grants, "audit_log:read")
 	// The model provider and auto-triage each have their own permission; either opens the tab.
 	if (id === "ai")
@@ -106,6 +102,10 @@ const isVisible = (id: string, visibility: Visibility): boolean => {
 			Policy.can(visibility.grants, "llm_keys:manage") ||
 			Policy.can(visibility.grants, "ai_triage:configure")
 		)
+	if (!visibility.isClerk) return true
+	if (id === "data-platform")
+		return visibility.canAccessDataPlatform || visibility.isDataPlatformLocked === true
+	if (id === "data-sources") return visibility.hasDataSources
 	return true
 }
 

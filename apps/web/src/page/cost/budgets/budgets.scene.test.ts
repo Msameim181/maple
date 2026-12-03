@@ -47,7 +47,7 @@ const names = (commands: ReadonlyArray<{ readonly name: string }> | undefined) =
 const LIST = "FetchCostBudgets"
 
 /** The hosted product: the session, not the build, says who may change a budget. */
-const init = () => enter(context, true)
+const init = () => enter(context)
 const ENGINEER = Policy.grantsOf(["org:engineer"])
 const MEMBER = Policy.grantsOf(["org:member"])
 /** A custom role that holds Manage SLOs and budgets and nothing else. */
@@ -83,7 +83,6 @@ describe("cost budgets", () => {
 	// Every member may read budgets, so the list does not wait for the session.
 	test("the list is asked for on entry, whoever is looking", () => {
 		expect(names(init().commands)).toContain(LIST)
-		expect(names(enter(context, false).commands)).toContain(LIST)
 	})
 
 	test("a budget under its amount shows what is spent of it, its forecast, and that it is on track", () => {

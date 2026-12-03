@@ -1,4 +1,3 @@
-import * as Policy from "@maple/domain/policy"
 import { Option, Array as Arr } from "effect"
 import * as Keyed from "@maple/views/data/keyed"
 import { requestKey } from "@maple/views/data/request-key"
@@ -151,7 +150,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 			dataSources: Keyed.idle(),
 		},
 		customer: Keyed.idle(),
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		grants: [],
 		hasDataSources: !isClerkAuthEnabled,
 		filter: "all",
 		connect: initConnect(),
@@ -179,7 +178,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 		(next: Model) => enterIntegration(next, context),
 		(next: Model) => handleChatCallback(next, false),
 	])
-	const session = isClerkAuthEnabled ? [LoadSession()] : []
+	const session = [LoadSession()]
 	return {
 		...loaded,
 		commands: [ReadClock(), CompleteOAuthReturn(), ...session, ...(loaded.commands ?? [])],

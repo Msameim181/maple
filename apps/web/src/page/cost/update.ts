@@ -4,7 +4,6 @@ import {
 	PLANETSCALE_COST_RECONNECT_CODE,
 	type VercelCostTeam,
 } from "@maple/domain/http"
-import * as Policy from "@maple/domain/policy"
 import { VcsInstallationId } from "@maple/domain/vcs"
 import type { CostSourceId } from "@maple/primitives"
 import { Array as Arr, Option, Result, Schema, String as Str } from "effect"
@@ -19,7 +18,6 @@ import * as CopyButton from "@maple/views/ui/copy-button"
 import * as Dialog from "@maple/views/ui/dialog"
 import * as Field from "@maple/views/ui/field"
 import * as FilterSections from "@maple/views/ui/filters/filter-sections"
-import { isClerkAuthEnabled } from "../../platform/auth-mode"
 import type { Resources } from "../../platform/resources"
 import { AppRoute, hrefOf } from "../../route"
 import { type PageContext, PageOutMessage, type PageReturn } from "../contract"
@@ -207,8 +205,8 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 		chartRuntime: { _tag: "Loading" },
 		refreshVersion: 0,
 		isReloading: false,
-		// Without Clerk there are no roles: everyone may do everything.
-		grants: isClerkAuthEnabled ? null : Policy.allPermissions,
+		// Unknown until the session answers.
+		grants: null,
 		addDialog: Dialog.init("cost-add-source", "dialog"),
 		addStep: "pick",
 		providerSearch: "",
@@ -243,7 +241,7 @@ export const init = (route: { readonly search: Search }, context: PageContext): 
 				Command.mapMessage(FilterSections.ReadRemembered(), (message) =>
 					Message.GotFilterSectionsMessage({ message }),
 				),
-				...(isClerkAuthEnabled ? [ReadCostGrants()] : []),
+				ReadCostGrants(),
 				FetchCostServiceLinks(),
 			],
 		},
@@ -569,7 +567,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 						resolveCommand(reloaded, context, "Refresh"),
 						CompleteReloadSpin({ version: reloaded.refreshVersion }),
 						// A session read that failed left the grants unknown: Reload asks again.
-						...(isClerkAuthEnabled ? [ReadCostGrants()] : []),
+						ReadCostGrants(),
 					],
 				},
 				(next) => requestSources(next, context, "Refresh"),

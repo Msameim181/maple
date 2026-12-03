@@ -51,8 +51,29 @@ import {
 import * as FeatureRequest from "../kit/feature-request"
 import { Message } from "./message"
 import { type Model, type Search, sourcesOf } from "./model"
-import { contextChanged, GITHUB_PERMISSION_MISSING_CODE, init, routeChanged, update } from "./update"
+import {
+	contextChanged,
+	GITHUB_PERMISSION_MISSING_CODE,
+	init as initUnanswered,
+	routeChanged,
+	update,
+} from "./update"
 import { view as pageView } from "./view"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const orgId = Schema.decodeSync(OrgId)("org_acme")
 const context: PageContext = { orgId, pinnedNamespace: null, timeZone: "UTC" }

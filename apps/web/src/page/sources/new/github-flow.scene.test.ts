@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import {
 	GithubIntegrationStatus,
@@ -24,12 +25,27 @@ import type { PageContext, PageOutMessage } from "../../contract"
 import { FetchSourcesList, ScrollToTop } from "./command"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { init, update } from "./update"
+import { init as initUnanswered, update } from "./update"
 import { view as pageView } from "./view"
 import { Message as IntegrationMessage } from "../../integrations/embed"
 import { GithubMessage, SelectGithubInstallation } from "../../integrations/github"
 import { GITHUB_PROVIDER } from "../../integrations/provider-modules"
 import { STATUS_READS, TrackConnected } from "../../integrations/command"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const context: PageContext = {
 	orgId: Schema.decodeSync(OrgId)("org_acme"),

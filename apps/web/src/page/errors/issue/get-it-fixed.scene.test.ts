@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import { ErrorIssueId } from "@maple/domain/http"
 import { encodePublicId, V2ErrorIssueDetail } from "@maple/domain/http/v2"
@@ -12,8 +13,23 @@ import type { PageContext } from "../../contract"
 import { CreateInvestigation } from "./command"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { init, update } from "./update"
+import { init as initUnanswered, update } from "./update"
 import { getItFixedPanel } from "./view-agent-handoff"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedFetchSession({ orgId: args[1].orgId, grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 // The Get it fixed panel hands the issue's agent prompt to the clipboard in one click.
 

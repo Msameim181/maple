@@ -1,4 +1,3 @@
-import * as Policy from "@maple/domain/policy"
 import {
 	type GithubIntegrationStatus,
 	type GithubRepoSummary,
@@ -8,7 +7,6 @@ import {
 	PrReviewRepositoryConfig,
 	type VcsRepositoryId,
 } from "@maple/domain/http"
-import { isClerkAuthEnabled } from "../../../platform/auth-mode"
 import { currentRegion } from "../../../platform/region"
 import { isUnexpectedError } from "@maple/web-data/lib/error-messages"
 import { Option, Schema, Array as Arr, Record as Rec } from "effect"
@@ -230,7 +228,7 @@ export const init = (_route: unknown, context: PageContext, carried: Carried = n
 			onNone: () => Keyed.idle(),
 			onSome: (status) => ({ key, data: AsyncData.Success({ data: status }) }),
 		}),
-		grants: isClerkAuthEnabled ? [] : Policy.allPermissions,
+		grants: [],
 		modelSelect: Select.init("code-review-model", { value: DEFAULT_MODEL, selectedIndex: null }),
 		isSavingModel: false,
 		localSettings: null,
@@ -253,7 +251,7 @@ export const init = (_route: unknown, context: PageContext, carried: Carried = n
 		: model
 	return combine(readSettings(pinned, context, "Load"), (next) => ({
 		model: next,
-		commands: isClerkAuthEnabled ? [ReadGrants()] : [],
+		commands: [ReadGrants()],
 	}))
 }
 

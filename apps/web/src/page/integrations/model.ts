@@ -70,7 +70,7 @@ export const Model = Schema.Struct({
 	statuses: Statuses,
 	/** The billing customer: the settings nav's Data platform gate under Clerk. */
 	customer: keyed(BillingCustomer),
-	/** The session's grants (empty until it loads under Clerk). */
+	/** The session's grants (empty until it loads). */
 	grants: Schema.Array(Policy.PermissionName),
 	/** The org's `dataSources` rollout flag, read with the session (the settings rail's tab). */
 	hasDataSources: Schema.Boolean,

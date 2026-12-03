@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgId } from "@maple/domain"
 import { encodePublicId, PublicIdPrefixes, V2AwsIntegration } from "@maple/domain/http/v2"
 import { Option, Result, Schema, Array as Arr } from "effect"
@@ -9,9 +10,24 @@ import type { PageContext } from "../../contract"
 import { ScrollToTop } from "./command"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { init, update } from "./update"
+import { init as initUnanswered, update } from "./update"
 import { view as pageView } from "./view"
 import { AwsMessage, Message as IntegrationMessage } from "../../integrations/embed"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedReadGrants({ grants: Policy.allPermissions }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const awsMsg = (message: AwsMessage) => IntegrationMessage.GotAwsMessage({ message })
 
@@ -66,8 +82,13 @@ const withConnections = (
 	modules: ReadonlyArray<Record<string, unknown>> = [],
 ): Model => {
 	const entered = init({ _tag: "SourcesNew", search: { integration: "aws" } }, context).model
+	// The embedded integration reads the session itself.
+	const answered = inner(
+		entered,
+		IntegrationMessage.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+	)
 	return inner(
-		inner(entered, IntegrationMessage.CompletedReadClock({ nowMs: NOW })),
+		inner(answered, IntegrationMessage.CompletedReadClock({ nowMs: NOW })),
 		IntegrationMessage.CompletedLoadAws({
 			key: entered.integrations.statuses.aws.key ?? "",
 			result: Result.succeed(

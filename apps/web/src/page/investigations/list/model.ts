@@ -42,7 +42,7 @@ export const Model = Schema.Struct({
 	/** The investigate bar's text and whether its create is in flight. */
 	subject: Schema.String,
 	isCreating: Schema.Boolean,
-	/** The session's permissions: none until it answers; self-hosted holds every one. */
+	/** The session's permissions: none until it answers. */
 	grants: Schema.Array(Policy.PermissionName),
 	searchDraft: Schema.String,
 	searchGeneration: Schema.Number,

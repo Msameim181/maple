@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import * as Animation from "@foldkit/ui/animation"
 import { OrgId } from "@maple/domain"
 import { CloudflareIntegrationStatus, IntegrationsForbiddenError } from "@maple/domain/http"
@@ -22,8 +23,23 @@ import { SaveCloudflareFeatures, SaveCloudflareZones } from "./cloudflare"
 import { Message } from "../../../integrations/message"
 import { CloudflareMessage } from "./cloudflare"
 import type { Model } from "../../../integrations/model"
-import { init, update } from "../../../integrations/update"
+import { init as initUnanswered, update } from "../../../integrations/update"
 import { view as pageView } from "../../../integrations/view"
+
+/** Entry once the session has answered for an admin: every auth mode reads it before deciding. */
+const init = (...args: Parameters<typeof initUnanswered>): ReturnType<typeof initUnanswered> => {
+	const step = initUnanswered(...args)
+	const answered = update(
+		step.model,
+		Message.CompletedLoadSession({ grants: Policy.allPermissions, hasDataSources: true }),
+		args[1],
+	)
+	return {
+		...step,
+		model: answered.model,
+		commands: [...(step.commands ?? []), ...(answered.commands ?? [])],
+	}
+}
 
 const context: PageContext = {
 	orgId: Schema.decodeSync(OrgId)("org_acme"),
