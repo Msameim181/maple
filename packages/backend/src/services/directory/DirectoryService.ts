@@ -154,7 +154,8 @@ type IdpVerdict =
  *   the IdP's single-use refresh token. Revoked or past its end: refused.
  * - At most every 30 s the IdP is asked to refresh. `invalid_grant` (the IdP session ended) revokes
  *   the row and refuses. An unreachable IdP is not a logout: renewal goes on with what is known.
- * - Root comes from the refreshed token's roles; without a fresh answer the token's own roles stand.
+ * - Root comes from the refreshed token's roles; without a fresh answer the token's root stands only
+ *   within one session TTL of the IdP's last confirmation.
  *   Everyone else must still be a member of the token's org.
  */
 export const makeDirectoryRenewal =
@@ -239,10 +240,13 @@ export const makeDirectoryRenewal =
 						const verdict: IdpVerdict = yield* askIdp(db, session.success, nowMs)
 						// Committed, not rolled back: the revocation must stick.
 						if (verdict._tag === "Ended") return refused("The identity provider ended this sign-in")
+						// Without a fresh answer root stands only within one session TTL of the IdP's last
+						// confirmation: an IT user removed at the IdP while it is unreachable loses root then.
 						const rootNow =
 							verdict._tag === "Fresh"
 								? verdict.roles.includes(deps.env.MAPLE_OIDC_ROOT_ROLE)
-								: isRoot(claims.roles)
+								: isRoot(claims.roles) &&
+									nowMs - session.success.refreshedAt <= deps.env.MAPLE_OIDC_SESSION_TTL_SECONDS * 1000
 						if (rootNow) return renewedAs([ROOT_ROLE])
 						const member = yield* activeMembership(db, claims.orgId, claims.sub)
 						return Option.match(member, {

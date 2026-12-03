@@ -62,6 +62,8 @@ type ApprovalIdentity = {
 	readonly roles: ReadonlyArray<RoleName>
 	readonly permissions: Policy.Grants
 	readonly userEmail: string | null
+	/** A self-hosted OIDC session's id, for the live-access check. */
+	readonly sessionId?: string | undefined
 }
 
 export interface McpOAuthRegistrationInput {

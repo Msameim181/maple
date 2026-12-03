@@ -1111,13 +1111,16 @@ export const makeResolveTenant = (
 		// Only the root operator's session holds everything. An OIDC directory session carries the
 		// member's role in the same token, so its permissions come from that role: a member must
 		// not read as an admin (`warehouse:manage`, `members:manage`).
-		const tenant: TenantContext = {
+		const sessionTenant: TenantContext = {
 			orgId: claims.org_id,
 			userId: claims.sub,
 			roles: claims.roles,
 			permissions: Policy.grantsOf(claims.roles),
 			authMode: claims.authMode,
 		}
+		// An OIDC session names its server-side id; credential minting checks that very session.
+		const tenant: TenantContext =
+			claims.sid === undefined ? sessionTenant : { ...sessionTenant, sessionId: claims.sid }
 
 		const orgIdOverride = getOptionalString(env.MAPLE_ORG_ID_OVERRIDE)
 		const resolved = orgIdOverride
