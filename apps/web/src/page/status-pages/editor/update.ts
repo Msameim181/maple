@@ -1,5 +1,5 @@
 import type { StatusPagePreviewParams } from "@maple/domain/http/v2"
-import { STATUS_PAGE_PRESET_DEFAULTS, statusPageOrgKey } from "@maple/domain/status-page"
+import { STATUS_PAGE_PRESET_DEFAULTS } from "@maple/domain/status-page"
 import { PREVIEW_FIELDS } from "@maple/status-page"
 import { Option, Result, Schema, Array as Arr } from "effect"
 import { AsyncData, Command as FoldkitCommand } from "foldkit"
@@ -30,6 +30,7 @@ import {
 	OpenPublicPage,
 	PREVIEW_FIELD_TARGETS,
 	ReadEditorClock,
+	ComputeEditorOrgKey,
 	RevealEditorField,
 	WaitEditorPreview,
 } from "./command"
@@ -262,7 +263,7 @@ export const init = (route: EditorRoute, context: PageContext): Return => {
 		deleteIncidentDialog: Dialog.init("status-page-delete-incident", "alert-dialog"),
 		isDeletingIncident: false,
 		publicBaseUrl: STATUS_PAGE_BASE_URL,
-		orgKey: statusPageOrgKey(context.orgId),
+		orgKey: Option.none(),
 		urlCopy: CopyButton.init(),
 		settingsEdits: null,
 		brandingDrag: null,
@@ -311,6 +312,7 @@ export const init = (route: EditorRoute, context: PageContext): Return => {
 		model: reads.model,
 		commands: [
 			ReadEditorClock(),
+			ComputeEditorOrgKey({ orgId: context.orgId }),
 			FetchEditorSession({ orgId: context.orgId }),
 			...(reads.commands ?? []),
 		],
@@ -368,8 +370,9 @@ export const routeChanged = (model: Model, route: EditorRoute, context: PageCont
 		),
 	)
 
-/** The dialogs ignore dismissal while their write is in flight, as `ConfirmDialog` does. */
-const whenIdle = (isBusy: boolean, model: Model, run: () => Return): Return => (isBusy ? { model } : run())
+/** The dialogs ignore dismissal while their write is in flight; their transitions still settle. */
+const whenIdle = (isBusy: boolean, child: Dialog.Message, model: Model, run: () => Return): Return =>
+	isBusy && Dialog.isDismissal(child) ? { model } : run()
 
 // PREVIEW
 
@@ -549,6 +552,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 const step = (model: Model, message: Message, context: PageContext): Return =>
 	Message.match<Return>(message, {
 		ReadClock: ({ nowMs }) => ({ model: { ...model, nowMs } }),
+		ComputedOrgKey: ({ orgKey }) => ({ model: { ...model, orgKey: Option.some(orgKey) } }),
 		// Each fresh read re-reads the clock, so "published 2m ago" and update times never drift into the future.
 		// The preview's history needs the page too: when the components came first, read it now.
 		CompletedFetchPage: ({ key, result }) => {
@@ -654,7 +658,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		ClickedConfirmDeleteComponent: () => confirmDeleteComponent(model),
 		CompletedDeleteComponent: ({ result }) => deletedComponent(model, result, context),
 		GotDeleteComponentDialogMessage: ({ message: child }) =>
-			whenIdle(model.isDeletingComponent, model, () =>
+			whenIdle(model.isDeletingComponent, child, model, () =>
 				deleteComponentDialog(model, Dialog.update(model.deleteComponentDialog, child)),
 			),
 		ClickedAddComponent: () => leaveComponent(model, { _tag: "Add" }),
@@ -666,7 +670,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		// Incidents
 		ClickedNewIncident: ({ kind }) => openComposer(model, kind),
 		GotComposeDialogMessage: ({ message: child }) =>
-			whenIdle(model.isCreatingIncident, model, () =>
+			whenIdle(model.isCreatingIncident, child, model, () =>
 				composeDialog(model, Dialog.update(model.composeDialog, child)),
 			),
 		ChangedIncidentKind: ({ kind }) => changeIncidentKind(model, kind),
@@ -681,7 +685,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		CompletedCreateIncident: ({ result }) => createdIncident(model, result, context),
 		ClickedPostUpdate: ({ incidentId, isResolving }) => openUpdate(model, incidentId, isResolving),
 		GotUpdateDialogMessage: ({ message: child }) =>
-			whenIdle(model.updateForm._tag === "Posting", model, () =>
+			whenIdle(model.updateForm._tag === "Posting", child, model, () =>
 				updateDialog(model, Dialog.update(model.updateDialog, child)),
 			),
 		ChangedUpdateField: ({ field, value }) => changeUpdate(model, field, value),
@@ -694,7 +698,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 			publishedIncident(model, incidentId, result, context),
 		ClickedEditIncident: ({ incidentId }) => openIncidentEdit(model, incidentId, context),
 		GotEditIncidentDialogMessage: ({ message: child }) =>
-			whenIdle(model.isSavingIncident, model, () =>
+			whenIdle(model.isSavingIncident, child, model, () =>
 				editIncidentDialog(model, Dialog.update(model.editIncidentDialog, child)),
 			),
 		ChangedIncidentEditField: ({ field, value }) => changeIncidentEdit(model, field, value),
@@ -707,9 +711,10 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		CompletedSaveIncident: ({ result }) => savedIncident(model, result, context),
 		ClickedDeleteIncident: ({ incidentId }) => askDeleteIncident(model, incidentId),
 		ClickedConfirmDeleteIncident: () => confirmDeleteIncident(model),
-		CompletedDeleteIncident: ({ result }) => deletedIncident(model, result, context),
+		CompletedDeleteIncident: ({ incidentId, result }) =>
+			deletedIncident(model, incidentId, result, context),
 		GotDeleteIncidentDialogMessage: ({ message: child }) =>
-			whenIdle(model.isDeletingIncident, model, () =>
+			whenIdle(model.isDeletingIncident, child, model, () =>
 				deleteIncidentDialog(model, Dialog.update(model.deleteIncidentDialog, child)),
 			),
 		// Live
@@ -772,7 +777,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		CompletedRotateToken: ({ result }) => rotated(model, result, context),
 		CompletedRevokeToken: ({ result }) => revoked(model, result),
 		GotBreakGlassDialogMessage: ({ message: child }) =>
-			whenIdle(model.isChangingBreakGlass, model, () =>
+			whenIdle(model.isChangingBreakGlass, child, model, () =>
 				breakGlassDialog(model, Dialog.update(model.breakGlassDialog, child)),
 			),
 		GotTokenCopyMessage: ({ message: child }) => updateTokenCopy(model, child),
@@ -805,7 +810,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		ClickedConfirmRemoveCustomDomain: () => confirmRemoveCustomDomain(model),
 		CompletedRemoveCustomDomain: ({ result }) => removedCustomDomain(model, result),
 		GotRemoveCustomDomainDialogMessage: ({ message: child }) =>
-			whenIdle(model.customDomainAction === "remove", model, () =>
+			whenIdle(model.customDomainAction === "remove", child, model, () =>
 				removeCustomDomainDialog(model, Dialog.update(model.removeCustomDomainDialog, child)),
 			),
 		GotDnsCopyMessage: ({ key, message: child }) => updateDnsCopy(model, key, child),
@@ -814,7 +819,7 @@ const step = (model: Model, message: Message, context: PageContext): Return =>
 		ClickedConfirmDeletePage: () => confirmDeletePage(model),
 		CompletedDeletePage: ({ result }) => deletedPage(model, result),
 		GotDeletePageDialogMessage: ({ message: child }) =>
-			whenIdle(model.isDeletingPage, model, () =>
+			whenIdle(model.isDeletingPage, child, model, () =>
 				deletePageDialog(model, Dialog.update(model.deletePageDialog, child)),
 			),
 		// JSON

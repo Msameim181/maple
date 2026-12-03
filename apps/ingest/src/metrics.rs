@@ -86,6 +86,13 @@ static REPLAY_BLOB_PUT_FAILED_TOTAL: LazyLock<Counter<u64>> = LazyLock::new(|| {
         .build()
 });
 
+static COOKIELESS_FAILED_TOTAL: LazyLock<Counter<u64>> = LazyLock::new(|| {
+    METER
+        .u64_counter("ingest_cookieless_failed_total")
+        .with_description("Cookieless salt reads, visit claims and touches that failed or timed out")
+        .build()
+});
+
 static CLOUDFLARE_BATCHES_TOTAL: LazyLock<Counter<u64>> = LazyLock::new(|| {
     METER
         .u64_counter("ingest_cloudflare_batches_total")
@@ -260,8 +267,8 @@ static WAL_SHIP_OUTCOMES_TOTAL: LazyLock<Counter<u64>> = LazyLock::new(|| {
     METER
         .u64_counter("ingest_wal_ship_outcomes_total")
         .with_description(
-            "WAL segments that were not uploaded, by outcome: exported before the upload ran, \
-             dropped because the shipper queue was full, or failed",
+            "Sealed WAL segments by ship outcome: shipped, exported inside the ship grace, \
+             dropped because the shipper queue was full, or a failed upload attempt",
         )
         .build()
 });
@@ -680,6 +687,12 @@ pub fn replay_blob_put_failed(org_id: &str) {
     REPLAY_BLOB_PUT_FAILED_TOTAL.add(1, &[KeyValue::new("org_id", org_id.to_owned())]);
 }
 
+/// A cookieless store call failed (`stage`: `salt`, `claim` or `touch`). A failed salt
+/// sends rows unidentified and a failed claim bills nothing, so this should sit at zero.
+pub fn cookieless_failed(stage: &'static str) {
+    COOKIELESS_FAILED_TOTAL.add(1, &[KeyValue::new("stage", stage)]);
+}
+
 /// Memory request bodies being decoded hold right now; requests are shed near the budget.
 pub fn decode_memory_reserved(bytes: u64) {
     DECODE_MEMORY_RESERVED_BYTES.record(bytes, &[]);
@@ -949,7 +962,8 @@ pub fn wal_segment_sealed(shard: usize, destination: &str) {
     );
 }
 
-/// A sealed WAL segment reached the durability object store.
+/// A sealed WAL segment reached the durability object store. Counted as an
+/// outcome too, so the uploaded share of sealed segments reads off one metric.
 pub fn wal_segment_shipped(shard: usize, destination: &str, bytes: u64) {
     WAL_SHIPPED_BYTES_TOTAL.add(
         bytes,
@@ -958,6 +972,7 @@ pub fn wal_segment_shipped(shard: usize, destination: &str, bytes: u64) {
             KeyValue::new("destination", destination.to_owned()),
         ],
     );
+    wal_ship_outcome(shard, destination, "shipped", String::new());
 }
 
 fn wal_ship_outcome(shard: usize, destination: &str, outcome: &'static str, detail: String) {
@@ -972,8 +987,8 @@ fn wal_ship_outcome(shard: usize, destination: &str, outcome: &'static str, deta
     );
 }
 
-/// The segment exported before its upload ran, so there was nothing to protect.
-/// The expected outcome for most segments in a healthy pipeline.
+/// The segment exported inside the ship grace, so there was nothing to protect.
+/// The expected outcome for nearly every segment in a healthy pipeline.
 pub fn wal_ship_skipped(shard: usize, destination: &str) {
     wal_ship_outcome(shard, destination, "exported_first", String::new());
 }
@@ -1084,6 +1099,7 @@ pub fn native_sampled_dropped(signal: &str, count: u64) {
 pub fn tinybird_export_succeeded(
     destination: &str,
     datasource: &str,
+    retention_days: Option<u16>,
     duration_secs: f64,
     rows: u64,
 ) {
@@ -1100,17 +1116,31 @@ pub fn tinybird_export_succeeded(
         &[
             KeyValue::new("destination", destination.to_owned()),
             KeyValue::new("datasource", datasource.to_owned()),
+            KeyValue::new("retention_days", retention_days_label(retention_days)),
         ],
     );
 }
 
+/// The stamp a batch's rows carry: one of the ten ladder periods, or `none` for a
+/// table no retention policy reaches.
+fn retention_days_label(retention_days: Option<u16>) -> String {
+    retention_days.map_or_else(|| "none".to_owned(), |days| days.to_string())
+}
+
 /// Rows dropped while exporting to Tinybird (`status` is an HTTP code or `retries_exhausted`).
-pub fn tinybird_export_dropped(destination: &str, datasource: &str, status: &str, rows: u64) {
+pub fn tinybird_export_dropped(
+    destination: &str,
+    datasource: &str,
+    retention_days: Option<u16>,
+    status: &str,
+    rows: u64,
+) {
     TINYBIRD_EXPORT_DROPPED_TOTAL.add(
         rows,
         &[
             KeyValue::new("destination", destination.to_owned()),
             KeyValue::new("datasource", datasource.to_owned()),
+            KeyValue::new("retention_days", retention_days_label(retention_days)),
             KeyValue::new("status", status.to_owned()),
         ],
     );

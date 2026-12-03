@@ -1,8 +1,9 @@
 import { isPricingCardFeature } from "@maple/domain/billing"
 import type { CatalogPlan } from "@maple/domain/http"
 import { cn } from "@maple/ui/lib/utils"
-import { getTrialStatus } from "../../kit/billing/plan-gating"
-import { getPlanFeatures, sentenceCasePlanName, TRIAL_DURATION_DAYS } from "../../kit/billing/plans"
+import { getActivePlan, getTrialStatus } from "../../kit/billing/plan-gating"
+import { STARTUP_PLAN_ID, TRIAL_PLAN_ID } from "@maple/domain/billing"
+import { getPlanFeatures, sentenceCasePlanName } from "../../kit/billing/plans"
 import { featureUnit, type SpendModel } from "./spend"
 import { formatCount } from "../../kit/billing/usage"
 import type { BillingCustomer } from "@maple/domain/http"
@@ -23,6 +24,7 @@ import { typography, typographyClass } from "@maple/views/ui/typography"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import { Array as Arr, String as Str, Option } from "effect"
 import { textLink } from "@maple/views/ui/text-link"
+import { statusBadge } from "../../kit/status-badge"
 
 type H = HtmlBuilder<Message>
 
@@ -34,6 +36,7 @@ const billsUsage = (spend: SpendModel) =>
 	Arr.some(spend.features, (feature) => feature.overageAllowed !== false && feature.ratePerUnit !== null)
 
 const priceLabel = (spend: SpendModel): { price: string; suffix: string } => {
+	if (spend.basePlan?.id === TRIAL_PLAN_ID) return { price: "$0", suffix: "until the trial ends" }
 	const found = Arr.findFirst(spend.charges, (charge) => charge.kind === "plan")
 	if (Option.isNone(found) || found.value.dollars === null)
 		return { price: "Custom", suffix: "negotiated pricing" }
@@ -86,7 +89,7 @@ const planLine = (
 					[
 						h.Class(
 							cn(
-								typographyClass({ size: "sm", mono: true, numeric: true }),
+								typographyClass({ size: "sm", numeric: true }),
 								options.muted === true && "text-muted-foreground",
 							),
 						),
@@ -110,7 +113,7 @@ const planRow = (h: H, spend: SpendModel, plans: ReadonlyArray<CatalogPlan>, can
 	const activeIds = new Set(Arr.map(spend.addOns, (addOn) => addOn.id))
 	const available = Arr.filter(plans, (plan) => plan.addOn === true && !activeIds.has(plan.id))
 	const activeCharges = Arr.filter(spend.charges, (charge) => charge.kind === "addOn")
-	return panel(h, { className: "divide-y divide-border-subtle" }, [
+	return panel(h, { divided: true }, [
 		planLine(h, {
 			key: "plan",
 			name: sentenceCasePlanName(spend.planName),
@@ -125,7 +128,7 @@ const planRow = (h: H, spend: SpendModel, plans: ReadonlyArray<CatalogPlan>, can
 				key: charge.key,
 				name: hstack(h, { gap: "2", as: "span" }, [
 					sentenceCasePlanName(charge.name),
-					badge(h, { size: "sm", variant: "ok" }, ["Active"]),
+					statusBadge(h, "active", { size: "sm" }),
 				]),
 				caption: "Add-on, billed with your plan",
 				price: perInterval(charge.dollars, charge.interval),
@@ -174,11 +177,11 @@ const currentBadge = (h: H, text: string): Html =>
 	badge(
 		h,
 		{
-			variant: "muted",
+			variant: "live",
 			pill: true,
 			size: "xs",
 			mono: true,
-			className: "px-2 bg-primary-a2 text-primary",
+			className: "px-2",
 		},
 		[text],
 	)
@@ -210,8 +213,9 @@ const customPlanPlate = (h: H, spend: SpendModel): Html => {
 		h,
 		{
 			padded: true,
-			className:
-				"gap-6 border-primary-a4 bg-primary/[0.03] lg:flex-row lg:items-start lg:justify-between",
+			tone: "live",
+			edge: "live",
+			className: "gap-6 lg:flex-row lg:items-start lg:justify-between",
 		},
 		[
 			h.div(
@@ -223,7 +227,7 @@ const customPlanPlate = (h: H, spend: SpendModel): Html => {
 					]),
 					hstack(h, { gap: "2", align: "baseline", className: "mt-3" }, [
 						h.span(
-							[h.Class("font-mono text-3xl font-semibold tabular-nums")],
+							[h.Class("text-3xl font-semibold tabular-nums")],
 							[isPriced ? `$${price}` : "Custom"],
 						),
 						typography(h, { size: "2xs", tone: "muted" }, [
@@ -267,10 +271,10 @@ const offerPanel = (
 	model: Model,
 	plan: CatalogPlan,
 	addOns: ReadonlyArray<CatalogPlan>,
-	options: Readonly<{ isCustom: boolean; trialText: string | null }>,
+	/** `isOnNoCardTrial`: on the no-card trial and this is Startup, so subscribing adds the card for $0 today. */
+	options: Readonly<{ isCustom: boolean; trialText: string | null; isOnNoCardTrial: boolean }>,
 ): Html => {
 	const isActive = !options.isCustom && plan.customerEligibility?.status === "active"
-	const isTrialAvailable = plan.customerEligibility?.trialAvailable === true
 	const retention = Option.getOrUndefined(
 		Arr.findFirst(
 			getPlanFeatures(Str.toLowerCase(plan.id)),
@@ -281,10 +285,9 @@ const offerPanel = (
 		h,
 		{
 			padded: true,
-			className: cn(
-				"gap-6 lg:flex-row lg:items-start lg:justify-between",
-				isActive && "border-primary-a4 bg-primary/[0.03]",
-			),
+			tone: isActive ? "live" : undefined,
+			edge: isActive ? "live" : undefined,
+			className: "gap-6 lg:flex-row lg:items-start lg:justify-between",
 		},
 		[
 			h.div(
@@ -296,7 +299,7 @@ const offerPanel = (
 					]),
 					hstack(h, { gap: "2", align: "baseline", className: "mt-3" }, [
 						h.span(
-							[h.Class("font-mono text-3xl font-semibold tabular-nums")],
+							[h.Class("text-3xl font-semibold tabular-nums")],
 							["$", String(plan.price?.amount ?? 0)],
 						),
 						typography(h, { size: "2xs", tone: "muted" }, [
@@ -374,15 +377,15 @@ const offerPanel = (
 									isLoading: model.attaching === plan.id,
 									attributes: [h.OnClick(Message.ClickedSubscribe({ planId: plan.id }))],
 								},
-								[
-									isTrialAvailable
-										? `Start ${plan.freeTrial?.durationLength ?? TRIAL_DURATION_DAYS}-day trial`
-										: "Subscribe",
-								],
+								[options.isOnNoCardTrial ? "Add card" : "Subscribe"],
 							),
 							h.p(
 								[h.Class("text-center text-2xs text-muted-foreground")],
-								["$0 due today · cancel anytime"],
+								[
+									options.isOnNoCardTrial
+										? "$0 due today · billed when your trial ends"
+										: "Billed monthly · cancel anytime",
+								],
 							),
 						],
 			),
@@ -399,6 +402,7 @@ const planOffer = (
 ): ReadonlyArray<Html> => {
 	const { isTrialing, daysRemaining } = getTrialStatus(customer ?? undefined)
 	const trialText = isTrialing && daysRemaining !== null ? `Trial · ${daysRemaining}d left` : null
+	const isOnNoCardTrial = getActivePlan(customer)?.planId === TRIAL_PLAN_ID
 	return AsyncData.matchDataSplitEmpty(model.plans, {
 		onIdle: () => [
 			h.div(
@@ -425,7 +429,12 @@ const planOffer = (
 					[
 						...(isCustom && spend !== null ? [customPlanPlate(h, spend)] : []),
 						...Arr.map(offers, (plan) =>
-							offerPanel(h, model, plan, addOns, { isCustom, trialText }),
+							// Only a Startup attach carries the trial's days; any other plan bills on subscribe.
+							offerPanel(h, model, plan, addOns, {
+								isCustom,
+								trialText,
+								isOnNoCardTrial: isOnNoCardTrial && plan.id === STARTUP_PLAN_ID,
+							}),
 						),
 						compliance(h),
 					],
@@ -493,7 +502,6 @@ export const planSection = (
 					{
 						variant: "link",
 						size: "sm",
-						className: "text-primary",
 						attributes: [h.OnClick(Message.ClickedCompare())],
 					},
 					[
@@ -529,9 +537,9 @@ export const planSection = (
 						h,
 						{
 							href: ENTERPRISE_CALL_URL,
-							tone: "inherit",
-							className:
-								"inline font-medium whitespace-nowrap text-foreground underline underline-offset-4",
+							tone: "foreground",
+							weight: "medium",
+							className: "inline whitespace-nowrap underline underline-offset-4",
 							attributes: [h.Rel("noopener noreferrer"), h.Target("_blank")],
 						},
 						["Talk to the founder"],

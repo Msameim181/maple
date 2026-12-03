@@ -1,6 +1,5 @@
 import type { DashboardDocument } from "@maple/domain/http"
 import { TONE_TEXT } from "@maple/ui/lib/tone"
-import { cn } from "@maple/ui/lib/utils"
 import { Option, Array as Arr, String as Str } from "effect"
 import { AsyncData, Submodel } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
@@ -21,7 +20,7 @@ import {
 import { icon } from "@maple/views/ui/icon"
 import { inlineCode } from "@maple/views/ui/inline-code"
 import { inlineRenameInput } from "@maple/views/ui/inline-rename-input"
-import { pageTitle } from "@maple/views/ui/page-layout"
+import { detailEyebrow, detailTitle } from "../../kit/detail-header"
 import { skeleton } from "@maple/views/ui/skeleton"
 import type { PageContext, PageViewInputs } from "../../contract"
 import { variablesOf } from "./plan"
@@ -31,7 +30,8 @@ import { docsLink } from "../../kit/signal-empty-state"
 import { Message } from "./message"
 import type { Model } from "./model"
 import { dashboardSections } from "./view-grid"
-import { isWriteBlocked } from "./mode"
+import { canEditDashboard, isWriteBlocked } from "./mode"
+import { gatedControl } from "../../kit/session-grants"
 import { snapshotBanner } from "../kit/live-sync"
 import * as TagEditor from "../kit/tag-editor"
 import * as VariablesManagerView from "../kit/variables-manager/view"
@@ -51,48 +51,46 @@ type H = HtmlBuilder<Message>
 
 /** The heading, or its input while renaming. */
 const title = (h: H, model: Model, name: string): Html => {
-	const isReadOnly = isWriteBlocked(model) || model.history.previewed !== null
+	const isReadOnly = !canEditDashboard(model) || isWriteBlocked(model) || model.history.previewed !== null
 	if (model.titleDraft !== null && !isReadOnly)
-		return h.form(
-			[h.OnSubmit(Message.SubmittedTitle())],
-			[
-				inlineRenameInput(h, {
-					isPageTitle: true,
-					className: "w-full",
-					attributes: [
-						h.Value(model.titleDraft),
-						h.OnInput((value) => Message.ChangedTitleDraft({ value })),
-						h.OnBlur(Message.SubmittedTitle()),
-						h.OnKeyDownPreventDefault((key) =>
-							key === "Escape" ? Option.some(Message.CancelledTitle()) : Option.none(),
-						),
-						h.Autofocus(true),
-					],
-				}),
-			],
-		)
+		return vstack(h, { gap: "2.5", shrink: true }, [
+			detailEyebrow(h, ["Dashboard"]),
+			h.form(
+				[h.OnSubmit(Message.SubmittedTitle())],
+				[
+					inlineRenameInput(h, {
+						isPageTitle: true,
+						className: "w-full",
+						attributes: [
+							h.Value(model.titleDraft),
+							h.OnInput((value) => Message.ChangedTitleDraft({ value })),
+							h.OnBlur(Message.SubmittedTitle()),
+							h.OnKeyDownPreventDefault((key) =>
+								key === "Escape" ? Option.some(Message.CancelledTitle()) : Option.none(),
+							),
+							h.Autofocus(true),
+						],
+					}),
+				],
+			),
+		])
 	const isBlank = Str.trim(name) === ""
 	const shown = isBlank ? "Untitled dashboard" : name
-	return pageTitle(
-		h,
-		{
-			title: shown,
-			className: cn(
-				!isReadOnly && "cursor-pointer hover:text-foreground-soft active:text-foreground-soft",
-				isBlank && "text-muted-foreground",
+	return detailTitle(h, {
+		kind: ["Dashboard"],
+		title: [shown],
+		renamable: !isReadOnly,
+		placeholder: isBlank,
+		titleAttributes: [
+			h.Role("button"),
+			h.Tabindex(0),
+			h.OnClick(Message.ClickedTitle()),
+			h.OnKeyDownPreventDefault((key) =>
+				key === "Enter" || key === " " ? Option.some(Message.ClickedTitle()) : Option.none(),
 			),
-			attributes: [
-				h.Role("button"),
-				h.Tabindex(0),
-				h.OnClick(Message.ClickedTitle()),
-				h.OnKeyDownPreventDefault((key) =>
-					key === "Enter" || key === " " ? Option.some(Message.ClickedTitle()) : Option.none(),
-				),
-				h.AriaDisabled(isReadOnly),
-			],
-		},
-		[shown],
-	)
+			h.AriaDisabled(isReadOnly),
+		],
+	})
 }
 
 /** TODO(skeleton): ghost tiles use the line ghost for every variant. */
@@ -143,7 +141,7 @@ const GRID_PREVIEW = [
 	{ glyph: "TextWrapIcon", className: "h-16 w-10" },
 ] as const
 
-const blankDashboard = (h: H, isReadOnly: boolean): Html =>
+const blankDashboard = (h: H, model: Model, isReadOnly: boolean): Html =>
 	empty(
 		h,
 		[
@@ -155,7 +153,7 @@ const blankDashboard = (h: H, isReadOnly: boolean): Html =>
 						h.div(
 							[
 								h.Class(
-									`${className} flex items-center justify-center rounded-md border border-dashed border-border bg-card/40`,
+									`${className} flex items-center justify-center rounded-md border border-dashed border-border bg-surface-well`,
 								),
 							],
 							[icon(h, glyph, { size: 16, className: "text-foreground-faint" })],
@@ -173,14 +171,16 @@ const blankDashboard = (h: H, isReadOnly: boolean): Html =>
 				h,
 				[
 					hstack(h, { gap: "2", justify: "center", wrap: true }, [
-						button(
-							h,
-							{
-								size: "sm",
-								isDisabled: isReadOnly,
-								attributes: [h.OnClick(Message.ClickedAddWidget())],
-							},
-							[icon(h, "PlusIcon"), "Add your first widget"],
+						gatedControl(h, model, "dashboards:edit", (isLocked) =>
+							button(
+								h,
+								{
+									size: "sm",
+									isDisabled: isReadOnly || isLocked,
+									attributes: [h.OnClick(Message.ClickedAddWidget())],
+								},
+								[icon(h, "PlusIcon"), "Add your first widget"],
+							),
 						),
 						linkButton(
 							h,
@@ -194,7 +194,7 @@ const blankDashboard = (h: H, isReadOnly: boolean): Html =>
 						docsLink(h, "dashboards"),
 					]),
 					typography(h, { size: "2xs", tone: "muted", mono: true, as: "p" }, [
-						isReadOnly
+						isReadOnly || !canEditDashboard(model)
 							? "Read-only. You can't add widgets to this dashboard."
 							: "Templates create a new dashboard from this org's data.",
 					]),
@@ -276,7 +276,7 @@ const body = (h: H, model: Model, context: PageContext): ReadonlyArray<Html> => 
 			canDismiss: !isWriteBlocked(model),
 		}),
 		isBlank
-			? blankDashboard(h, isWriteBlocked(model))
+			? blankDashboard(h, model, isWriteBlocked(model))
 			: dashboardSections(
 					h,
 					{ model, timeZone, variables: variablesOf(model, context).values },

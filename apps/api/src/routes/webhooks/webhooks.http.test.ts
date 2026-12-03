@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { assert, describe, it } from "@effect/vitest"
 import { BillingCustomerResolver } from "@maple/backend/services/billing/BillingCustomerResolver"
 import {
@@ -6,7 +7,17 @@ import {
 	EnterpriseSsoUnavailableError,
 	OrgId,
 } from "@maple/domain/http"
-import { Clock, ConfigProvider, Context, Effect, Layer, Schema, Array as Arr, String as Str } from "effect"
+import {
+	Clock,
+	ConfigProvider,
+	Context,
+	Effect,
+	Layer,
+	Option,
+	Schema,
+	Array as Arr,
+	String as Str,
+} from "effect"
 import { HttpRouter } from "effect/http"
 import { EnvTestLive } from "@maple/backend/testing/env-test-support"
 import { CancellationReviewQueueProducer, QueueSendError } from "@maple/backend/platform/bindings"
@@ -35,7 +46,14 @@ import {
 } from "@maple/backend/services/org/OrganizationRegionService"
 import type { MapleRegion } from "@maple/domain/organization-regions"
 import { AutumnWebhookRouter } from "./autumn.http"
+import { RolesService } from "@maple/backend/services/roles/RolesService"
+import { AdConversionsService } from "@maple/backend/services/ad-conversions/AdConversionsService"
 import { ClerkWebhookRoute } from "./clerk.http"
+import {
+	type CurrentMembership,
+	OrgMembershipService,
+} from "@maple/backend/services/auth/OrgMembershipService"
+import { AuthorizationUnavailableError } from "@maple/domain/http"
 import { SVIX_WEBHOOK_MAX_BYTES } from "./svix-receiver"
 
 const CLERK_SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
@@ -61,6 +79,7 @@ const recordingProductEvents = () => {
 	const layer = Layer.succeed(ProductEventsService, {
 		enabled: true,
 		track: (event) => Effect.sync(() => void tracked.push(event)),
+		trackAll: (events) => Effect.sync(() => void tracked.push(...events)),
 	})
 	return { tracked, layer }
 }
@@ -101,9 +120,16 @@ const recordingRevocation = (fail = false) => {
 	const layer = Layer.succeed(MembershipRevocationService, {
 		revokeMembership: (orgId, userId) => run(`revoke:${orgId}:${userId}`),
 		revokeUser: (userId) => run(`revokeUser:${userId}`),
-		demoteMembership: (orgId, userId, roles) =>
-			run(`demote:${orgId}:${userId}:${Arr.join(roles, ",")}`).pipe(
-				Effect.map(() => ({ apiKeysRevoked: 0, mcpFamiliesRevoked: 0, deviceCredentialsRevoked: 0 })),
+		demoteMembership: (orgId, userId, current) =>
+			run(`demote:${orgId}:${userId}:${Arr.join(current, ",")}`).pipe(
+				Effect.map(() => ({
+					apiKeysRevoked: 0,
+					mcpFamiliesRevoked: 0,
+					deviceCredentialsRevoked: 0,
+					dashboardSharesRevoked: 0,
+					digestSubscriptionsDisabled: 0,
+					mobileDevicesDeleted: 0,
+				})),
 			),
 		invalidateMembership: (userId) =>
 			fail
@@ -156,6 +182,25 @@ const recordingSso = (owns = true) => {
 	return { applied, layer }
 }
 
+/** Every custom role a membership names still matches its definition. */
+const matchingRoles = Layer.mock(RolesService)({
+	settleMembership: (_orgId, _userId, held) =>
+		Effect.succeed(Policy.decodeCustomPermissions(held.permissions)),
+})
+
+/** Records the ad conversion writes the route asks for. */
+const recordingAdConversions = () => {
+	const calls: Array<string> = []
+	const layer = Layer.mock(AdConversionsService)({
+		recordSignup: (userId, click, at) =>
+			Effect.sync(
+				() => void calls.push(`signup:${userId}:${click.type}:${click.id}:${click.clickTime}:${at}`),
+			),
+		forgetUser: (userId) => Effect.sync(() => void calls.push(`forget:${userId}`)),
+	})
+	return { calls, layer }
+}
+
 const makeRouterLayer = (
 	router: typeof ClerkWebhookRoute | typeof AutumnWebhookRouter,
 	config: Record<string, string>,
@@ -166,8 +211,13 @@ const makeRouterLayer = (
 	billingCustomers: Layer.Layer<BillingCustomerResolver> = BillingCustomerResolver.standalone,
 	regions: Layer.Layer<OrganizationRegionService> = OrganizationRegionService.servesAll,
 	sso: Layer.Layer<EnterpriseSsoService> = recordingSso().layer,
+	adConversions: Layer.Layer<AdConversionsService> = recordingAdConversions().layer,
+	memberships: Layer.Layer<OrgMembershipService> = Layer.mock(OrgMembershipService)({ directory: "none" }),
 ) =>
 	router.pipe(
+		Layer.provide(memberships),
+		Layer.provide(adConversions),
+		Layer.provide(matchingRoles),
 		Layer.provide(sso),
 		Layer.provide(productEvents),
 		Layer.provide(regions),
@@ -315,12 +365,13 @@ describe("ClerkWebhookRouter", () => {
 		Effect.gen(function* () {
 			const events = recordingProductEvents()
 			const audit = recordingAudit()
+			const revocation = recordingRevocation()
 			const configured = HttpRouter.toWebHandler(
 				makeRouterLayer(
 					ClerkWebhookRoute,
 					{ CLERK_WEBHOOK_SECRET: CLERK_SECRET },
 					events.layer,
-					recordingRevocation().layer,
+					revocation.layer,
 					audit.layer,
 				),
 				{ disableLogger: true },
@@ -335,6 +386,8 @@ describe("ClerkWebhookRouter", () => {
 					headers,
 				)
 				assert.strictEqual(response.status, 200)
+				// The new member's cached membership list must not hide the org they just joined.
+				assert.deepStrictEqual(revocation.calls, ["invalidate:user_2abc"])
 				assert.strictEqual(audit.recorded.length, 1)
 				const entry = audit.recorded[0]
 				assert.strictEqual(entry.action, "member.added")
@@ -354,6 +407,73 @@ describe("ClerkWebhookRouter", () => {
 					},
 				])
 			}).pipe(Effect.ensuring(Effect.promise(() => configured.dispose())))
+		}),
+	)
+
+	it.live("sweeps a removal that arrives after a rejoin only as a demotion to the new role", () =>
+		Effect.gen(function* () {
+			const deliver = (
+				current: Effect.Effect<Option.Option<CurrentMembership>, AuthorizationUnavailableError>,
+			) =>
+				Effect.gen(function* () {
+					const revocation = recordingRevocation()
+					const configured = HttpRouter.toWebHandler(
+						makeRouterLayer(
+							ClerkWebhookRoute,
+							{ CLERK_WEBHOOK_SECRET: CLERK_SECRET },
+							recordingProductEvents().layer,
+							revocation.layer,
+							recordingAudit().layer,
+							recordingCancellationQueue().layer,
+							BillingCustomerResolver.standalone,
+							OrganizationRegionService.servesAll,
+							recordingSso().layer,
+							recordingAdConversions().layer,
+							Layer.mock(OrgMembershipService)({
+								directory: "clerk",
+								currentMembership: () => current,
+							}),
+						),
+						{ disableLogger: true },
+					)
+					return yield* Effect.gen(function* () {
+						const now = yield* Clock.currentTimeMillis
+						const body = JSON.stringify({
+							type: "organizationMembership.deleted",
+							timestamp: 1_700_000_000_000,
+							data: {
+								id: "orgmem_old",
+								organization: { id: "org_9" },
+								public_user_data: { user_id: "user_9" },
+								role: "org:member",
+							},
+						})
+						const headers = yield* signedHeaders(CLERK_SECRET, body, now)
+						const response = yield* post(configured.handler, "/webhooks/clerk", body, headers)
+						return { status: response.status, calls: revocation.calls }
+					}).pipe(Effect.ensuring(Effect.promise(() => configured.dispose())))
+				})
+
+			// Rejoined since as a member: only keys pinned past the member role go.
+			const member = Policy.grantsOf(["org:member"])
+			assert.deepStrictEqual(yield* deliver(Effect.succeedSome({ id: "orgmem_new", grants: member })), {
+				status: 200,
+				calls: [`demote:org_9:user_9:${Arr.join(member, ",")}`],
+			})
+			assert.deepStrictEqual(yield* deliver(Effect.succeedNone), {
+				status: 200,
+				calls: ["revoke:org_9:user_9"],
+			})
+			// Clerk still lists the removed membership: not a rejoin.
+			assert.deepStrictEqual(yield* deliver(Effect.succeedSome({ id: "orgmem_old", grants: member })), {
+				status: 200,
+				calls: ["revoke:org_9:user_9"],
+			})
+			// Clerk could not answer: the sweep runs.
+			assert.deepStrictEqual(
+				yield* deliver(Effect.fail(new AuthorizationUnavailableError({ message: "clerk down" }))),
+				{ status: 200, calls: ["revoke:org_9:user_9"] },
+			)
 		}),
 	)
 
@@ -433,21 +553,69 @@ describe("ClerkWebhookRouter", () => {
 				status: 200,
 				audited: 0,
 				tracked: 0,
-				calls: ["demote:org_9:user_9:org:member"],
+				calls: [`demote:org_9:user_9:${Arr.join(Policy.grantsOf(["org:member"]), ",")}`],
 			})
-			// A join has nothing to sweep: the other region only acknowledges it.
+			// A join only evicts the member's cached membership list; the other region records nothing.
 			assert.deepStrictEqual(yield* deliver("elsewhere", "organizationMembership.created"), {
 				status: 200,
 				audited: 0,
 				tracked: 0,
-				calls: [],
+				calls: ["invalidate:user_9"],
 			})
 			assert.deepStrictEqual(yield* deliver("unknown", "organizationMembership.created"), {
 				status: 503,
 				audited: 0,
 				tracked: 0,
-				calls: [],
+				calls: ["invalidate:user_9"],
 			})
+		}),
+	)
+
+	it.live("keeps a sign-up's ad click, drops an unreadable one, and forgets it with the user", () =>
+		Effect.gen(function* () {
+			const events = recordingProductEvents()
+			const ads = recordingAdConversions()
+			const configured = HttpRouter.toWebHandler(
+				makeRouterLayer(
+					ClerkWebhookRoute,
+					{ CLERK_WEBHOOK_SECRET: CLERK_SECRET },
+					events.layer,
+					recordingRevocation().layer,
+					recordingAudit().layer,
+					recordingCancellationQueue().layer,
+					BillingCustomerResolver.standalone,
+					OrganizationRegionService.servesAll,
+					recordingSso().layer,
+					ads.layer,
+				),
+				{ disableLogger: true },
+			)
+			const created = (id: string, adClick: unknown) =>
+				JSON.stringify({
+					type: "user.created",
+					timestamp: 1_700_000_000_000,
+					data: { id, created_at: 1_700_000_000_000, unsafe_metadata: { adClick } },
+				})
+			yield* Effect.gen(function* () {
+				const now = yield* Clock.currentTimeMillis
+				const send = (body: string, id: string) =>
+					Effect.flatMap(signedHeaders(CLERK_SECRET, body, now, id), (headers) =>
+						post(configured.handler, "/webhooks/clerk", body, headers),
+					)
+				const click = { type: "gclid", id: "Cj0KCQ_abc-1", clickTime: 1_699_000_000_000 }
+				assert.strictEqual((yield* send(created("user_ad", click), "msg_ad")).status, 200)
+				const forged = { ...click, id: "x,=HYPERLINK(1)" }
+				assert.strictEqual((yield* send(created("user_bad", forged), "msg_bad")).status, 200)
+				const stale = { ...click, clickTime: 1_600_000_000_000 }
+				assert.strictEqual((yield* send(created("user_old", stale), "msg_old")).status, 200)
+				const deleted = JSON.stringify({ type: "user.deleted", data: { id: "user_ad" } })
+				assert.strictEqual((yield* send(deleted, "msg_del")).status, 200)
+				assert.deepStrictEqual(ads.calls, [
+					"signup:user_ad:gclid:Cj0KCQ_abc-1:1699000000000:1700000000000",
+					"forget:user_ad",
+				])
+				assert.strictEqual(events.tracked.length, 3)
+			}).pipe(Effect.ensuring(Effect.promise(() => configured.dispose())))
 		}),
 	)
 
@@ -613,13 +781,36 @@ describe("ClerkWebhookRouter", () => {
 				// keys pinned to the role the member just lost are retired.
 				assert.deepStrictEqual(revocation.calls, [
 					"revoke:org_9:user_9",
-					"demote:org_9:user_9:org:member",
+					`demote:org_9:user_9:${Arr.join(Policy.grantsOf(["org:member"]), ",")}`,
 					"revokeUser:user_9",
 				])
 				// The removal is a product event on the member and org; a role change is not.
 				assert.deepStrictEqual(
 					Arr.map(events.tracked, (event) => [event.name, event.userId, event.groupId]),
 					[["member_removed", "user_9", "org_9"]],
+				)
+
+				// A custom role's permissions come from the membership's public metadata.
+				const custom = JSON.stringify({
+					type: "organizationMembership.updated",
+					data: {
+						organization: { id: "org_9" },
+						public_user_data: { user_id: "user_9" },
+						role: "org:custom",
+						public_metadata: {
+							maple_role: {
+								id: "role_abcdefghijkl",
+								permissions: Policy.encodePermissions(["telemetry:read", "alerts:manage"]),
+							},
+						},
+					},
+				})
+				const customHeaders = yield* signedHeaders(CLERK_SECRET, custom, now, "msg_upd_custom")
+				const customResponse = yield* post(handler, "/webhooks/clerk", custom, customHeaders)
+				assert.strictEqual(customResponse.status, 200)
+				assert.strictEqual(
+					revocation.calls.at(-1),
+					`demote:org_9:user_9:${Arr.join(Policy.grantsOf(["org:custom"], ["telemetry:read", "alerts:manage"]), ",")}`,
 				)
 
 				// No role in the payload: we cannot tell demotion from promotion, so
@@ -683,6 +874,36 @@ describe("ClerkWebhookRouter", () => {
 				// Clerk retries a 500, so the failed delivery must not emit member_removed.
 				assert.strictEqual(events.tracked.length, before)
 			}).pipe(Effect.ensuring(Effect.promise(broken.dispose)))
+
+			// A failed user sweep is a 500 too, and the user's ad clicks are still forgotten.
+			const ads = recordingAdConversions()
+			const brokenUser = HttpRouter.toWebHandler(
+				makeRouterLayer(
+					ClerkWebhookRoute,
+					{ CLERK_WEBHOOK_SECRET: CLERK_SECRET },
+					events.layer,
+					recordingRevocation(true).layer,
+					recordingAudit().layer,
+					recordingCancellationQueue().layer,
+					BillingCustomerResolver.standalone,
+					OrganizationRegionService.servesAll,
+					recordingSso().layer,
+					ads.layer,
+				),
+				{ disableLogger: true },
+			)
+			yield* Effect.gen(function* () {
+				const body = JSON.stringify({ type: "user.deleted", data: { id: "user_9" } })
+				const headers = yield* signedHeaders(
+					CLERK_SECRET,
+					body,
+					yield* Clock.currentTimeMillis,
+					"msg_user_fail",
+				)
+				const response = yield* post(brokenUser.handler, "/webhooks/clerk", body, headers)
+				assert.strictEqual(response.status, 500)
+				assert.deepStrictEqual(ads.calls, ["forget:user_9"])
+			}).pipe(Effect.ensuring(Effect.promise(brokenUser.dispose)))
 		}),
 	)
 

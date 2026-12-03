@@ -1,6 +1,7 @@
+import * as Policy from "@maple/domain/policy"
 import { afterEach, assert, describe, it } from "@effect/vitest"
 import { OrgId, RoleName, UserId, OrgRetentionUpsertRequest } from "@maple/domain/http"
-import { ConfigProvider, Effect, Exit, Layer, Option, Schema } from "effect"
+import { ConfigProvider, Effect, Exit, Layer, Option, Schema, Array as Arr, Record as Rec, String as Str } from "effect"
 import { TestClock } from "effect/testing"
 import { Env } from "@maple/backend/platform/Env"
 import { cleanupTestDbs, createTestDb, type TestDb } from "@maple/backend/testing/test-pglite"
@@ -12,8 +13,8 @@ afterEach(() => cleanupTestDbs(trackedDbs))
 
 const ACME = Schema.decodeSync(OrgId)("acme")
 const USER = Schema.decodeSync(UserId)("alice")
-const ADMIN = [Schema.decodeSync(RoleName)("org:admin")]
-const MEMBER = [Schema.decodeSync(RoleName)("org:member")]
+const ADMIN = Policy.grantsOf([Schema.decodeSync(RoleName)("org:admin")])
+const MEMBER = Policy.grantsOf([Schema.decodeSync(RoleName)("org:member")])
 // 2026-11-22 12:00 UTC.
 const NOW = Date.UTC(2026, 10, 22, 12)
 
@@ -53,11 +54,11 @@ const harness = (options: Options = {}) => {
 		query: (sql) =>
 			Effect.sync(() => {
 				queried.push(sql)
-				if (sql.includes("today()")) return [{ today: options.today ?? "20261122" }]
-				if (sql.includes("system.disks")) return [options.disk ?? { free: 50, total: 100 }]
+				if (Str.includes("today()")(sql)) return [{ today: options.today ?? "20261122" }]
+				if (Str.includes("system.disks")(sql)) return [options.disk ?? { free: 50, total: 100 }]
 				const org = /database = '(\w+)'/u.exec(sql)?.[1]
-				if (sql.includes("partition_id AS partition"))
-					return parts.filter((p) => org === undefined || p.database === org)
+				if (Str.includes("partition_id AS partition")(sql))
+					return Arr.filter(parts, (p) => org === undefined || p.database === org)
 				return []
 			}),
 	})
@@ -71,12 +72,12 @@ const harness = (options: Options = {}) => {
 		MAPLE_INGEST_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 5).toString("base64"),
 		MAPLE_INGEST_KEY_LOOKUP_HMAC_KEY: "lookup-key",
 	}
-	const config = new Map<string, string>(Object.entries(base))
+	const config = new Map<string, string>(Rec.toEntries(base))
 	if (options.instanceMax !== undefined) config.set("MAPLE_RETENTION_MAX_DAYS", options.instanceMax)
 	if (options.instanceMaxBytes !== undefined) config.set("MAPLE_RETENTION_MAX_BYTES", options.instanceMaxBytes)
 	if (options.minFree !== undefined) config.set("MAPLE_CLICKHOUSE_MIN_FREE_PERCENT", options.minFree)
 	const env = Env.layer.pipe(
-		Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(Object.fromEntries(config)))),
+		Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(Rec.fromEntries(config)))),
 	)
 	const layer = Layer.effect(RetentionService, RetentionService.make).pipe(
 		Layer.provide(Layer.mergeAll(admin, env, testDb.layer)),
@@ -100,12 +101,14 @@ describe("RetentionService", () => {
 				const s = yield* RetentionService
 				const [report] = yield* s.sweep()
 				assert.deepStrictEqual(
-					report?.dropped.map((d) => d.partition),
+					Arr.map(report?.dropped ?? [], (d) => d.partition),
 					["20261001"],
 				)
 				assert.strictEqual(report?.dropped[0]?.reason, "age")
 				assert.deepStrictEqual(h.executed, ["ALTER TABLE `org_acme`.`traces` DROP PARTITION ID '20261001' SETTINGS max_partition_size_to_drop=0"])
-				assert.isTrue(h.queried.filter((q) => q.includes("system.parts")).every((q) => q.includes("database = 'org_acme'")))
+				assert.isTrue(
+					Arr.every(Arr.filter(h.queried, Str.includes("system.parts")), Str.includes("database = 'org_acme'")),
+				)
 				const row = yield* s.get(ACME, ADMIN)
 				assert.strictEqual(row.lastSweepDropped, 1)
 			}),
@@ -163,7 +166,7 @@ describe("RetentionService", () => {
 				const s = yield* RetentionService
 				const storage = yield* s.storage(ACME, ADMIN)
 				assert.strictEqual(storage.database, "org_acme")
-				assert.isTrue(Option.isSome(Option.some(h.queried[0])) && h.queried[0]!.includes("system.parts"))
+				assert.isTrue(Option.isSome(Option.some(h.queried[0])) && Str.includes("system.parts")(h.queried[0]))
 			}),
 		)
 	})
@@ -178,7 +181,7 @@ const SIZED = [
 	part("org_acme", "logs", "20261121", 50), // newest of its table
 	part("org_acme", "traces_hourly", "202611", 500), // not an allowlisted raw table, still counted
 ]
-const names = (xs: ReadonlyArray<{ table: string; partition: string }>) => xs.map((d) => `${d.table} ${d.partition}`)
+const names = (xs: ReadonlyArray<{ table: string; partition: string }>) => Arr.map(xs, (d) => `${d.table} ${d.partition}`)
 
 describe("RetentionService limits", () => {
 	it.effect("size cap drops the oldest partitions across tables until under, largest table first on a tie", () => {
@@ -193,7 +196,7 @@ describe("RetentionService limits", () => {
 					"logs 20261101",
 					"traces 20261110",
 				])
-				assert.isTrue(report?.dropped.every((d) => d.reason === "size"))
+				assert.isTrue(Arr.every(report?.dropped ?? [], (d) => d.reason === "size"))
 			}),
 		)
 	})
@@ -224,7 +227,7 @@ describe("RetentionService limits", () => {
 				const [report] = yield* (yield* RetentionService).sweep()
 				// 7 days: 20261101 and 20261110 expire by age; the cap is then met without more drops.
 				assert.deepStrictEqual(
-					report?.dropped.map((d) => d.reason),
+					Arr.map(report?.dropped ?? [], (d) => d.reason),
 					["age", "age", "age"],
 				)
 				assert.deepStrictEqual(names(report?.dropped ?? []).sort(), ["logs 20261101", "traces 20261101", "traces 20261110"])
@@ -241,7 +244,7 @@ describe("RetentionService limits", () => {
 				yield* save(7)
 				const [report] = yield* (yield* RetentionService).sweep()
 				assert.deepStrictEqual(
-					report?.dropped.map((d) => d.partition),
+					Arr.map(report?.dropped ?? [], (d) => d.partition),
 					["20261001", "20261115"],
 				)
 			}),
@@ -264,7 +267,7 @@ describe("RetentionService limits", () => {
 				yield* TestClock.setTime(NOW)
 				const reports = yield* (yield* RetentionService).sweep()
 				assert.deepStrictEqual(
-					reports.map((r) => [r.orgId, r.dropped.map((d) => `${d.reason} ${d.partition}`)]),
+					Arr.map(reports, (r) => [r.orgId, Arr.map(r.dropped, (d) => `${d.reason} ${d.partition}`)]),
 					[
 						["acme", ["disk 20261001"]],
 						["beta", ["disk 20261001"]],

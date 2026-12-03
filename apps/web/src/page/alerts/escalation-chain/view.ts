@@ -15,7 +15,7 @@ import { fieldErrorText, type FieldIds, fieldLabel, input } from "@maple/views/u
 import { icon } from "@maple/views/ui/icon"
 import type { FieldState } from "@maple/views/ui/input"
 import * as Menu from "@maple/views/ui/menu"
-import type { MenuEntry } from "@maple/views/ui/menu-view"
+import type { MenuEntry, MenuItemEntry } from "@maple/views/ui/menu-view"
 import { panel } from "@maple/views/ui/panel"
 import { personAvatar } from "@maple/views/ui/person-avatar"
 import { rowActionsMenu } from "@maple/views/ui/row-actions-menu"
@@ -31,7 +31,15 @@ import { dashboardPage } from "../../kit/dashboard-page"
 import { managersOnlyPage } from "../../kit/form-section"
 import { type PickedChip, pickChips } from "../../kit/pick-chips"
 import { resourceNotFound } from "../../kit/resource-not-found"
-import { CHAIN_NOT_FOUND_CODE, chainSummary, routingTabHref } from "../shared/escalation-chains"
+import { rowWarning } from "../../kit/row-warning"
+import {
+	CANNOT_RESPOND_REASON,
+	cannotRespondSentence,
+	CHAIN_NOT_FOUND_CODE,
+	chainSummary,
+	routingTabHref,
+	unableToRespond,
+} from "../shared/escalation-chains"
 import { ruleHref } from "../../kit/alert-links"
 import { memberName, memberOf } from "../shared/org-members"
 import { providerLogo } from "../shared/providers"
@@ -51,7 +59,7 @@ import {
 } from "./form"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { canManageAlerts, gatedControl } from "../../kit/session-grants"
+import { canManageOnCall, denialReason, gatedControl } from "../../kit/session-grants"
 import { gatedEntries } from "../../kit/gated-controls"
 import {
 	backHref,
@@ -115,7 +123,7 @@ const stateOf = (value: string, isInvalid: boolean): FieldState => ({
 })
 
 /** Nothing can be typed: a save is in flight, or the viewer may only read the chain. */
-const isLocked = (model: Model): boolean => model.isSaving || !canManageAlerts(model)
+const isLocked = (model: Model): boolean => model.isSaving || !canManageOnCall(model)
 
 /** A destination's own mark (Slack, PagerDuty, email); a bell once the destination is gone. */
 const destinationMedia = (h: H, model: Model, id: AlertDestinationId): Html =>
@@ -180,6 +188,10 @@ const targetChip = (
 			return {
 				key: targetKey(target),
 				label: name,
+				// Paging them stays allowed: the mark says they cannot act on the page.
+				...(unableToRespond([target], model.members).length === 0
+					? undefined
+					: { warning: CANNOT_RESPOND_REASON }),
 				media: personAvatar(h, {
 					name,
 					size: "xs",
@@ -226,12 +238,19 @@ const nothingToAdd = (h: H, model: Model): Html =>
 
 const loadingEntry = (label: string): MenuEntry => ({ _tag: "Label", label })
 
+/** What the picker adds to a person whose role cannot respond, so the choice is informed. */
+const CANNOT_RESPOND_ITEM: Pick<MenuItemEntry, "meta" | "metaTone" | "tooltip"> = {
+	meta: "Can't respond",
+	metaTone: "warning",
+	tooltip: { content: [CANNOT_RESPOND_REASON] },
+}
+
 /** The target picker: destinations, people and schedules not yet on the step, by kind. */
 const addEntries = (h: H, model: Model, step: StepDraft): ReadonlyArray<MenuEntry> => {
 	const picked = new Set(Arr.map(step.targets, targetKey))
 	const group = (
 		groupLabel: string,
-		items: ReadonlyArray<Readonly<{ value: string; label: string }>>,
+		items: ReadonlyArray<Omit<MenuItemEntry, "_tag">>,
 	): ReadonlyArray<MenuEntry> => {
 		const open = Arr.filter(items, (item) => !picked.has(item.value))
 		return open.length === 0
@@ -261,6 +280,7 @@ const addEntries = (h: H, model: Model, step: StepDraft): ReadonlyArray<MenuEntr
 					Arr.map(model.members, (member) => ({
 						value: `user:${member.userId}`,
 						label: member.name,
+						...(member.canRespondToIncidents ? undefined : CANNOT_RESPOND_ITEM),
 					})),
 				)),
 		...(model.schedules === null
@@ -336,18 +356,22 @@ const stepCard = (h: H, model: Model, step: StepDraft, index: number): Html => {
 					addLabel: "Add destination, person or schedule",
 					addAriaLabel: `Add destination, person or schedule to step ${index + 1}`,
 					isDisabled: model.isSaving,
-					isReadOnly: !canManageAlerts(model),
+					isReadOnly: !canManageOnCall(model),
 					emptyText: "nobody",
 				}),
 			]),
 			rowActionsMenu(h, {
 				slotId: actionsMenuId,
 				model: model.menus[actionsMenuId] ?? Menu.init(actionsMenuId),
-				entries: gatedEntries(model, "alerts:manage", stepActions(model, index)),
+				entries: gatedEntries(model, "oncall:manage", stepActions(model, index)),
 				label: `Actions for step ${index + 1}`,
 				toParentMessage: (message) => Message.GotMenuMessage({ kind: "actions", key, message }),
 			}),
 		]),
+		...Option.match(cannotRespondSentence(unableToRespond(step.targets, model.members)), {
+			onNone: () => [],
+			onSome: (sentence) => [rowWarning(h, { icon: "AlertWarningIcon", text: sentence })],
+		}),
 		...errorText(h, shown(model, targetsError(step.targets))),
 		hstack(h, { gap: "2", wrap: true }, [
 			fieldLabel(h, { ids: idsOf(waitId), state: waitState, className: "font-normal" }, "then wait"),
@@ -378,7 +402,7 @@ const connector = (h: H, model: Model, index: number): Html => {
 	return chainConnector(h, {
 		attributes: [h.Key(`connector-${index}`)],
 		insert:
-			canManageAlerts(model) && !model.isSaving && canAddStep(model.form)
+			canManageOnCall(model) && !model.isSaving && canAddStep(model.form)
 				? {
 						id: insertButtonId(index),
 						label:
@@ -448,7 +472,7 @@ const chainColumn = (h: H, model: Model): Html =>
 		connector(h, model, model.form.steps.length),
 		endCard(h, model),
 		...errorText(h, shown(model, stepsError(model.form.steps))),
-		...(canManageAlerts(model) && !canAddStep(model.form)
+		...(canManageOnCall(model) && !canAddStep(model.form)
 			? [
 					typography(h, { size: "xs", tone: "muted", as: "p", className: "mt-2" }, [
 						`A chain has at most ${MAX_ESCALATION_STEPS} steps`,
@@ -595,7 +619,7 @@ const meta = (h: H, model: Model): ReadonlyArray<Html> => {
 					gatedControl(
 						h,
 						model,
-						"alerts:manage",
+						"oncall:manage",
 						(isLocked) =>
 							button(
 								h,
@@ -664,7 +688,7 @@ const leaveDialog = (h: H, model: Model): Html =>
 	})
 
 const actions = (h: H, model: Model): Html =>
-	canManageAlerts(model)
+	canManageOnCall(model)
 		? hstack(h, { gap: "2" }, [
 				button(h, { variant: "outline", attributes: [h.OnClick(Message.ClickedCancel())] }, [
 					"Cancel",
@@ -676,12 +700,13 @@ const actions = (h: H, model: Model): Html =>
 		: linkButton(h, { variant: "outline", href: backHref() }, ["Back to routing"])
 
 const notices = (h: H, model: Model): ReadonlyArray<Html> => [
-	...(canManageAlerts(model)
+	...(canManageOnCall(model)
 		? []
 		: [
 				alert(h, { variant: "info", size: "sm" }, [
 					icon(h, "ShieldIcon"),
-					alertTitle(h, ["Only org admins and engineers can change escalation chains"]),
+					alertTitle(h, ["Your role can't change this"]),
+					alertDescription(h, [denialReason("oncall:manage")]),
 				]),
 			]),
 	...(model.saveFailure === null
@@ -726,10 +751,10 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 	if (model.isBadId) return dashboardPage(h, header, [notFound(h)])
 	if (!model.isSessionLoaded) return loading
 	// Nothing to read on a new chain: a viewer who cannot create one is told who can.
-	if (!isEdit && !canManageAlerts(model))
+	if (!isEdit && !canManageOnCall(model))
 		return managersOnlyPage(h, {
 			header,
-			title: "Only org admins and engineers can create escalation chains",
+			permission: "oncall:manage",
 			back: { href: backHref(), label: "Back to routing" },
 		})
 	if (isEdit && AsyncData.isFailure(model.existing.data))

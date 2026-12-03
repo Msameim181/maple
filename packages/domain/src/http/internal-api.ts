@@ -1,5 +1,6 @@
 import { HttpApi, OpenApi } from "effect/http-api"
 import { AiModelsInternalApiGroup } from "./ai-models"
+import { AiEvaluationsInternalApiGroup } from "./ai-evaluations"
 import { AiSessionsInternalApiGroup } from "./ai-sessions"
 import { McpInternalApiGroup } from "./mcp"
 import { AiTriageApiGroup } from "./ai-triage"
@@ -21,6 +22,7 @@ import { GithubCostApiGroup } from "./github-cost"
 import { IntegrationsApiGroup } from "./integrations"
 import { OpenRouterCostApiGroup } from "./openrouter-cost"
 import { CostBudgetsApiGroup } from "./cost-budgets"
+import { CostServiceLinksApiGroup } from "./cost-service-links"
 import { OpenRouterKeyApiGroup } from "./openrouter-key"
 import { EnterpriseSsoApiGroup } from "./enterprise-sso"
 import { PlanetScaleCostApiGroup } from "./planetscale-cost"
@@ -31,6 +33,7 @@ import {
 	OrganizationsApiGroup,
 } from "./organizations"
 import { QueryEngineApiGroup } from "./query-engine"
+import { RolesApiGroup } from "./roles"
 import { SavedViewsApiGroup } from "./saved-views"
 import { SecurityAuditReadsApiGroup } from "./security-audit"
 import { ServiceMapWorldApiGroup } from "./service-map-world"
@@ -66,6 +69,7 @@ import { ApiSchemaErrors, ApiUnexpectedErrors } from "./api-boundary"
 export class MapleInternalApi extends HttpApi.make("MapleInternalApi")
 	.add(AiModelsInternalApiGroup)
 	.add(AiSessionsInternalApiGroup)
+	.add(AiEvaluationsInternalApiGroup)
 	.add(AiTriageApiGroup)
 	.add(AuditTrailApiGroup)
 	.add(BillingApiGroup)
@@ -91,11 +95,13 @@ export class MapleInternalApi extends HttpApi.make("MapleInternalApi")
 	.add(VercelCostApiGroup)
 	.add(GcpCostApiGroup)
 	.add(CostBudgetsApiGroup)
+	.add(CostServiceLinksApiGroup)
 	.add(OrgClickHouseSettingsApiGroup)
 	.add(OrganizationsApiGroup)
 	.add(OrganizationCreationApiGroup)
 	.add(OrganizationRegionApiGroup)
 	.add(QueryEngineApiGroup)
+	.add(RolesApiGroup)
 	.add(SavedViewsApiGroup)
 	// The security audit's reads; its writes stay on the ai Worker (`MapleAiApi`).
 	.add(SecurityAuditReadsApiGroup)

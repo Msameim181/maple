@@ -9,6 +9,7 @@ import { icon } from "@maple/views/ui/icon"
 import { skeleton } from "@maple/views/ui/skeleton"
 import type { PageViewInputs } from "../../contract"
 import { dashboardPage } from "../../kit/dashboard-page"
+import { detailTitle, detailTitleSkeleton } from "../../kit/detail-header"
 import { stableSlice } from "../../kit/stable-slice"
 import * as DestinationDialogView from "../destination/view"
 import { RULE_CHART_TOKENS } from "../shared/rule-chart"
@@ -39,7 +40,7 @@ import { notificationsSection } from "./view-notifications"
 import { querySection } from "./view-query"
 import { RULE_FORM_MAX_WIDTH } from "./view-step"
 import { templatesOverlay } from "./view-templates"
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Option, String as Str } from "effect"
 
 type H = HtmlBuilder<Message>
 
@@ -265,14 +266,27 @@ const surface = (h: H, model: Model, form: RuleForm, timeZone: string): Readonly
 
 const dialogSlot = createLazy()
 
-const destinationDialog = (h: H, dialog: Model["destinationDialog"]): Html =>
+const destinationDialog = (h: H, dialog: Model["destinationDialog"], grants: Model["grants"]): Html =>
 	h.submodel({
 		slotId: "alert-rule-destination",
 		model: dialog,
 		view: DestinationDialogView.view,
-		viewInputs: { id: "alert-rule-destination" },
+		viewInputs: { id: "alert-rule-destination", grants },
 		toParentMessage: (message) => Message.GotDestinationDialogMessage({ message }),
 	})
+
+/** The rule's name as the page title; a new rule reads "New alert rule" until it is named. */
+const titleOf = (h: H, model: Model): Html | undefined => {
+	const form = model.form
+	if (form === null) return model.status === "Loading" ? detailTitleSkeleton(h, false) : undefined
+	const name = Str.trim(form.name)
+	const isNew = model.editingRuleId === null
+	return detailTitle(h, {
+		kind: [isNew ? "New alert rule" : "Alert rule"],
+		title: [name === "" ? "Unnamed rule" : name],
+		placeholder: name === "",
+	})
+}
 
 export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, inputs, h) => {
 	const form = model.form
@@ -281,7 +295,7 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 		[
 			dashboardPage(
 				h,
-				{},
+				{ titleContent: titleOf(h, model) },
 				form !== null
 					? surface(h, model, form, inputs.context.timeZone)
 					: [
@@ -292,7 +306,7 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 									: formSkeleton(h),
 						],
 			),
-			dialogSlot(destinationDialog, [h, model.destinationDialog]),
+			dialogSlot(destinationDialog, [h, model.destinationDialog, model.grants]),
 		],
 	)
 })

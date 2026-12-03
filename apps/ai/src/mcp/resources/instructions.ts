@@ -80,6 +80,9 @@ first occurrences ──> (candidate) ──> issue in \`triage\`
   \`propose_fix\` takes \`also_issue_ids\` when one PR fixes several issues.
 - \`merge_error_issues\`: fold duplicates of one bug into one issue. Only after you have confirmed
   they share a root cause; their future occurrences land on the kept issue.
+- \`explain_error_grouping\` shows why an issue holds each fingerprint; \`list_similar_error_issues\`
+  suggests duplicates to check before merging; \`detach_error_fingerprint\` splits off one the grouping
+  key joined by mistake (merged ones are unmerged instead).
 
 ## Attribute Filtering
 - Call \`explore_attributes\` before filtering by custom attributes
@@ -92,6 +95,7 @@ first occurrences ──> (candidate) ──> issue in \`triage\`
 - For traces: available metrics are count, avg_duration, p50/p95/p99_duration, error_rate, apdex
 - For logs: only count is available
 - For custom metrics: specify both metric_name and metric_type
+- From a metric spike to its cause: get_metric_exemplars lists the traces behind its highest values (where the SDK records exemplars); inspect_trace them
 - Counters (sum metrics, Prometheus \`*_total\` gauges): use metric=increase or metric=rate, computed per series and reset-aware. metric=sum adds raw cumulative samples and is not a real total
 - Histogram percentiles (p50/p95/p99) are not available for metrics in query_data; use avg, or source=traces p95_duration for request latency
 
@@ -125,7 +129,8 @@ first occurrences ──> (candidate) ──> issue in \`triage\`
 - AI agent sessions (LLM agent traces — NOT browser replays): list_agent_sessions -> get_agent_session (verdict and checks) -> get_agent_session_transcript (what it did step by step; \`failed_only\`, \`turn\`) -> inspect_span (one span in full)
 - End users (people the org's apps identified with identify() or a \`user.id\` attribute): list_users (most recently seen first; \`has_errors\`, \`search\`) -> inspect_user (sessions, MCP sessions, the issues they hit, failed requests) -> inspect_trace / error_detail / get_session_transcript
 - Agent tool health: get_agent_tools_overview -> get_agent_tools_overview tool="<tool>" (its failure groups) -> get_agent_tool_error
-- Product analytics / conversion: list_product_events -> query_funnel (steps over page views, \`track()\` events and server events, stitched per person; \`breakdown_by\` a UTM/referrer dimension or an event attribute) -> add_dashboard_widget with \`panel_type: "funnel"\` and \`display_json.funnel.steps\` to pin it (\`display_json.funnel.variant: "dropoff"\` for the step-by-step drop-off view), or \`panel_type: "paths"\` with \`display_json.paths.anchor\` for what people do after / before one event
+- Product analytics / conversion: list_product_events -> query_funnel (steps over page views, \`track()\` events and server events, stitched per person, or per account with \`key_by="group"\`; \`breakdown_by\` a UTM/referrer dimension or an event attribute; \`details=true\` for time to convert and where the drop-offs went; a page step may end in \`*\`; \`exclusions_json\` for "converted without doing X in between") -> add_dashboard_widget with \`panel_type: "funnel"\` and \`display_json.funnel.steps\` to pin it (\`display_json.funnel.variant: "dropoff"\` for the step-by-step drop-off view), or \`panel_type: "paths"\` with \`display_json.paths.anchor\` for what people do after / before one event
+- Product analytics / counts and retention: query_data source="product_events" (events, users, visitors or \`groups\` over time or by event, page, property, country or UTM; \`sum\`/\`avg\` of a numeric property with \`value_attribute\`); explore_attributes source="product_events" for an event's properties; query_retention for who comes back (cohorts by first-ever event, per day, week or month); query_paths for what people do right after, or before, one event or page; query_cohort for who did one thing and did not do another (users, or accounts with \`key_by="group"\`)
 
 ## Dashboards
 

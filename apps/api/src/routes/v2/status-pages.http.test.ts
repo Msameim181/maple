@@ -199,7 +199,7 @@ describe("v2 status pages", () => {
 					slug: "acme-edge",
 				})
 				const pageId = Schema.decodeSync(StatusPagePublicId)(created.body.id)
-				const address = statusPageAddress(ORG, "acme-edge")
+				const address = await Effect.runPromise(statusPageAddress(ORG, "acme-edge"))
 				await Effect.runPromise(
 					Effect.all([
 						memory.api.putRoutes(pageId, { address, hostnames: [] }),
@@ -392,6 +392,21 @@ describe("v2 status pages", () => {
 				403,
 			)
 			expect((await harness.request("GET", path, member)).body.visibility).toBe("public")
+			// Refused inside the handler, and recorded like a refusal at the gate.
+			const denied = await harness.auditEntries("api.request")
+			expect(
+				Arr.map(denied, (entry) => [entry.outcome, entry.actorType, entry.source, entry.metadata]),
+			).toEqual(
+				expect.arrayContaining([
+					[
+						"denied",
+						"api_key",
+						"api",
+						{ method: "PUT", path: `${path}/password`, permission: "status_pages:access" },
+					],
+					["denied", "api_key", "api", { method: "PATCH", path, permission: "status_pages:edit" }],
+				]),
+			)
 
 			const short = await harness.request("PUT", `${path}/password`, engineer, { password: "short" })
 			expect(short.status).toBe(400)
@@ -931,6 +946,10 @@ describe("v2 status pages", () => {
 				})
 				expect(draft.body.draft).toBe(true)
 				expect(published).toHaveLength(1)
+				// Publishing from the builder is audited as a publish; saving a draft is not.
+				const builderPublishes = await harness.auditEntries("status_page.published")
+				expect(builderPublishes).toHaveLength(1)
+				expect(builderPublishes[0]?.metadata?.outcome).toBe("published")
 				const publish = await harness.request(
 					"POST",
 					`/v2/status_pages/${draft.body.id}/publish`,
@@ -938,6 +957,7 @@ describe("v2 status pages", () => {
 				)
 				expect(publish.body.outcome).toBe("published")
 				expect(published).toHaveLength(2)
+				expect(await harness.auditEntries("status_page.published")).toHaveLength(2)
 				expect(
 					(await harness.request("GET", `/v2/status_pages/${draft.body.id}`, token)).body.draft,
 				).toBe(false)
@@ -956,6 +976,8 @@ describe("v2 status pages", () => {
 					})
 					expect(created.status).toBe(200)
 					expect(created.body).toMatchObject({ draft: false, published_revision: 0 })
+					const [entry] = await harness.auditEntries("status_page.published")
+					expect(entry?.metadata?.outcome).toBe("queued")
 					expect(
 						(await harness.request("GET", `/v2/status_pages/${created.body.id}`, token)).status,
 					).toBe(200)

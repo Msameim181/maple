@@ -5,7 +5,7 @@ import type { PageViewInputs } from "../../contract"
 import { dashboardPage } from "../../kit/dashboard-page"
 import { navShell } from "../../kit/nav-shell"
 import { type AccountAction, type AccountPerson, type AccountSession, Message, type Model } from "./model"
-import { accountNavSections, accountTabLabels } from "./nav"
+import { accountNavSections, accountTabDescriptions, accountTabLabels } from "./nav"
 import * as ProfileView from "./profile/view"
 import * as EmailPreferencesView from "./email-preferences/view"
 import * as TwoFactorView from "./two-factor/view"
@@ -102,8 +102,10 @@ const nativeAccount = (h: H, model: Model, person: AccountPerson, timeZone: stri
 			keyValue(h, { label: "Name" }, [person.name ?? person.email]),
 			keyValue(h, { label: "Email" }, [person.email]),
 		]),
-		hstack(h, { gap: "2", wrap: true, className: "pt-3" }, [
-			...Arr.map(ACTIONS, (entry) =>
+		hstack(
+			h,
+			{ gap: "2", wrap: true, className: "pt-3" },
+			Arr.map(ACTIONS, (entry) =>
 				button(
 					h,
 					{
@@ -117,7 +119,7 @@ const nativeAccount = (h: H, model: Model, person: AccountPerson, timeZone: stri
 					[entry.label],
 				),
 			),
-		]),
+		),
 	]),
 	sessionsSection(h, model, timeZone),
 	// Root (IT) only: the update step drops the URL for everyone else.
@@ -249,6 +251,8 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 		: dashboardPage(
 				h,
 				{
+					title: accountTabLabels[activeTabOf(model)],
+					description: accountTabDescriptions[activeTabOf(model)],
 					filtersLabel: "Account settings",
 					filters: navShell(h, accountNavSections, activeTabOf(model), (tab) =>
 						Message.ClickedTab({ tab }),

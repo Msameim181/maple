@@ -9,6 +9,7 @@ import { inlineCode } from "@maple/views/ui/inline-code"
 import { skeleton } from "@maple/views/ui/skeleton"
 import type { PageViewInputs } from "../../contract"
 import { dashboardPage } from "../../kit/dashboard-page"
+import { detailTitle, detailTitleSkeleton } from "../../kit/detail-header"
 import { resourceNotFound } from "../../kit/resource-not-found"
 import { presetLabel } from "@maple/ui/lib/time-preset"
 import * as TimeRangePicker from "../../kit/time-range-picker"
@@ -17,13 +18,14 @@ import { widgetTile } from "../kit/tiles"
 import { MeasurePreview } from "./command"
 import { Message } from "./message"
 import type { Model } from "./model"
-import { canApply, previewWidgetOf } from "./update"
+import { applyPermission, canApply, previewWidgetOf } from "./update"
 import type { Widget } from "./lowering"
 import { leaveDialog } from "./view-dialog"
 import { queryEditor } from "./view-query"
 import { settingsRail } from "./view-rail"
 import { hstack, vstack } from "@maple/views/ui/stack"
-import { Array as Arr } from "effect"
+import { Array as Arr, String as Str } from "effect"
+import { gatedControl } from "../../kit/session-grants"
 
 type H = HtmlBuilder<Message>
 
@@ -170,11 +172,23 @@ const editor = (h: H, model: Model, timeZone: string): Html =>
 		],
 	)
 
+/** The widget's name as the page title, the dashboard it sits on in the label above. */
+const titleOf = (h: H, model: Model): Html | undefined => {
+	if (model.status === "Missing") return undefined
+	if (model.state === null || model.document === null) return detailTitleSkeleton(h, false)
+	const name = Str.trim(model.state.title)
+	return detailTitle(h, {
+		kind: ["Widget", model.document.name],
+		title: [name === "" ? "Untitled widget" : name],
+		placeholder: name === "",
+	})
+}
+
 export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, inputs, h) =>
 	h.div(
 		[h.Class("contents"), h.OnMount(ResolveThemeColors({ tokens: WIDGET_CHART_TOKENS }))],
 		[
-			dashboardPage(h, { width: "full" }, [
+			dashboardPage(h, { width: "full", titleContent: titleOf(h, model) }, [
 				model.status === "Ready" && model.state !== null
 					? editor(h, model, inputs.context.timeZone)
 					: model.status === "Missing"
@@ -201,15 +215,17 @@ export const topbarActions = Submodel.defineView<Model, Message, PageViewInputs>
 					},
 					["Cancel"],
 				),
-				button(
-					h,
-					{
-						size: "sm",
-						isLoading: model.isSaving,
-						isDisabled: !canApply(model),
-						attributes: [h.OnClick(Message.ClickedApply())],
-					},
-					["Apply"],
+				gatedControl(h, model, applyPermission(model), (isLocked) =>
+					button(
+						h,
+						{
+							size: "sm",
+							isLoading: model.isSaving,
+							isDisabled: !canApply(model) || isLocked,
+							attributes: [h.OnClick(Message.ClickedApply())],
+						},
+						["Apply"],
+					),
 				),
 			]),
 )

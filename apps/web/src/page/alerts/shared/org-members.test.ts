@@ -1,53 +1,63 @@
-import { Effect, Array as Arr } from "effect"
+import { OrgMemberResponse, OrgMembersResponse, UserId } from "@maple/domain/http"
+import * as Policy from "@maple/domain/policy"
+import { Array as Arr, Schema } from "effect"
 import { describe, expect, it } from "vitest"
-import type { ClerkMembershipResource } from "../../../platform/clerk"
-import { MAX_MEMBERS, memberName, membersOf } from "./org-members"
+import { memberName, membersOf } from "./org-members"
 
-const membership = (n: number): ClerkMembershipResource => ({
-	id: `mem_${n}`,
-	role: "org:member",
-	createdAt: new Date(0),
-	publicUserData: {
-		userId: `user_${n}`,
-		firstName: `Person`,
-		lastName: String(n),
-		identifier: `person${n}@acme.test`,
-		imageUrl: "",
-		hasImage: false,
-	},
-	update: () => Promise.resolve(),
-	destroy: () => Promise.resolve(),
-})
+const userId = Schema.decodeSync(UserId)
 
-/** An org of `total` members, served 100 a page, counting the pages asked for. */
-const organizationOf = (total: number) => {
-	const asked: Array<number> = []
-	return {
-		asked,
-		getMemberships: ({ initialPage = 1, pageSize = 10 }: { initialPage?: number; pageSize?: number }) => {
-			asked.push(initialPage)
-			const start = (initialPage - 1) * pageSize
-			return Promise.resolve({
-				data: Arr.map(Arr.range(start, Math.min(start + pageSize, total) - 1), membership),
-				total_count: total,
-			})
-		},
-	}
-}
-
-describe("org members", () => {
-	it("reads every page of a large org, not just the first 100", async () => {
-		const organization = organizationOf(250)
-		const members = await Effect.runPromise(membersOf(organization))
-		expect(members).toHaveLength(250)
-		expect(memberName(members, "user_249")).toBe("Person 249")
-		expect([...organization.asked].sort()).toEqual([1, 2, 3])
+const member = (
+	id: string,
+	fields: Partial<Pick<OrgMemberResponse, "name" | "imageUrl" | "permissions">> = {},
+) =>
+	new OrgMemberResponse({
+		userId: userId(id),
+		name: fields.name ?? null,
+		identifier: `${id}@acme.test`,
+		imageUrl: fields.imageUrl ?? null,
+		permissions: fields.permissions ?? Policy.grantsOf(["org:member"]),
 	})
 
-	it("stops at the cap, and names a member past it neutrally rather than as gone", async () => {
-		const members = await Effect.runPromise(membersOf(organizationOf(MAX_MEMBERS + 150)))
-		expect(members).toHaveLength(MAX_MEMBERS)
-		expect(memberName(members, `user_${MAX_MEMBERS + 10}`)).toBe("Member")
+describe("org members", () => {
+	it("names members by name, else by email, and keeps only uploaded images", () => {
+		const members = membersOf(
+			new OrgMembersResponse({
+				members: [
+					member("user_ada", { name: "Ada Lovelace", imageUrl: "https://img.test/ada" }),
+					member("user_ben"),
+				],
+			}),
+		)
+		expect(members).toEqual([
+			{
+				userId: "user_ada",
+				name: "Ada Lovelace",
+				email: "user_ada@acme.test",
+				imageUrl: "https://img.test/ada",
+				canRespondToIncidents: true,
+			},
+			{
+				userId: "user_ben",
+				name: "user_ben@acme.test",
+				email: "user_ben@acme.test",
+				imageUrl: "",
+				canRespondToIncidents: true,
+			},
+		])
+		expect(memberName(members, "user_ada")).toBe("Ada Lovelace")
+	})
+
+	it("says who can respond to incidents from what each member's role grants", () => {
+		const members = membersOf(
+			new OrgMembersResponse({
+				members: [
+					member("user_eng", { permissions: Policy.grantsOf(["org:engineer"]) }),
+					member("user_ana", { permissions: Policy.grantsOf(["org:analyst"]) }),
+					member("user_cus", { permissions: ["telemetry:read", "incidents:respond"] }),
+				],
+			}),
+		)
+		expect(Arr.map(members, (entry) => entry.canRespondToIncidents)).toEqual([true, false, true])
 	})
 
 	it("reads unknown ids as former members only once the whole directory is known", () => {

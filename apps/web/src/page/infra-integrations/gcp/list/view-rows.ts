@@ -136,6 +136,7 @@ export const spark = (
 								color: resolveColor(ctx.theme, color),
 								className: "h-full w-full",
 								revision: 0,
+								animatesEntrance: false,
 								curve: "monotone",
 								fillOpacity: [0.35, 0],
 							},
@@ -167,14 +168,7 @@ export const volumeCell = (
 		[h.Class(VOLUME_CELL)],
 		[
 			h.span(
-				[
-					h.Class(
-						cn(
-							VOLUME_NUMBER_SLOT,
-							"text-right font-mono text-xs tabular-nums text-foreground-soft",
-						),
-					),
-				],
+				[h.Class(cn(VOLUME_NUMBER_SLOT, "text-right text-xs tabular-nums text-foreground-soft"))],
 				[formatVolume(value)],
 			),
 			spark(h, ctx, slotId, values, color),

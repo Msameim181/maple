@@ -1,5 +1,30 @@
 # @maple-dev/effect-sdk
 
+## 0.17.1
+
+### Patch Changes
+
+- edb4a4c: `dispose()` on the flushable presets now sends what a failed flush left in its 60s cooldown, and the spans, logs and metrics that land while its POST is in flight. `MapleEvents` sends its last batch in `maxBatchSize` chunks when its scope closes and refuses `track` afterwards.
+- c50dd39: Stopping the Effect SDK client session no longer drops events emitted while the final flush is in flight; they queue for the next session's sink, as in the browser SDK.
+- c50dd39: A session that rotates while the tab is hidden (for example on a background span after the idle timeout) now starts paused: it posts an `ended` row and stops capture at the idle timeout instead of posting `active` and arming a heartbeat that never gets an `ended` row. When that paused run stops (tab close, idle timeout or another rotation), it posts one more `ended` row if its trace ids or counts changed since, so traces from later background spans stay linked to the session.
+
+## 0.17.0
+
+### Minor Changes
+
+- 01a97f2: `Maple.layer` (server and browser) takes `maxQueueSize` and `onDrop`. Since Effect 4.1.6 the OTLP exporter holds at most 2048 spans and 2048 log records waiting to export (or `maxBatchSize`, if larger) and drops new ones past that, which happens while the ingest endpoint is unreachable or slower than the app. `maxQueueSize` changes the limit, and `onDrop` receives `{ signal, count, total }` for each drop. Without `onDrop` the SDK now warns on `console` when a signal's dropped total reaches 1, 10, 100 and so on, where before the drops were silent. The `effect` peer floor rises to 4.1.6, the first release whose exporter reads these options. The `ExportDrop` type is exported from `@maple-dev/effect-sdk/server` and `/client`.
+
+## 0.16.0
+
+### Minor Changes
+
+- a49f40c: New `privacy.persistence: "cookieless"` mode. Like `"memory"`, the SDK stores nothing on the device (no cookies, Web Storage or IndexedDB). Unlike `"memory"`, unique visitors are still counted: the ingest gateway derives a visitor id that changes every UTC day, from a salt it deletes after two days. Unique visitors are counted within a day, not across days, and new vs returning is unavailable. Consent under `requireConsent`, Global Privacy Control, `respectDoNotTrack` with Do Not Track, and `persistVisitorId: false` still turn the visitor id off. If two SDKs on a page set different modes, `"memory"` wins.
+- 7601363: `MapleEvents` writes user and account properties. Any `track()` call takes `set`, `setOnce` and `unset` for the user and `groupSet`, `groupSetOnce` and `groupUnset` for the account, and two new calls send them on their own: `identify(userId, { set, setOnce, unset, visitorId })` and `groupIdentify(groupId, properties)`. Passing `visitorId` to `identify` links the device to the user, so their events before sign-in count as theirs.
+
+### Patch Changes
+
+- 0aec646: The SDK no longer depends on `std-env`: runtime and hosting provider detection for the `cloud.*`, `faas.*`, `process.runtime.*` and `os.type` resource attributes is built in, with the same rules and results. Environment variables are read only as detection needs them, and one that cannot be read (for example denied by Deno's `--deny-env`) counts as unset instead of failing telemetry startup. The package now has no runtime dependencies besides its `effect` peer.
+
 ## 0.15.0
 
 ### Minor Changes

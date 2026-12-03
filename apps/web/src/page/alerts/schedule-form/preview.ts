@@ -3,6 +3,7 @@ import { OnCallOverride, OnCallTimeZone } from "@maple/domain/http"
 import type { V2OnCallOverride } from "@maple/domain/http/v2"
 import { skeleton } from "@maple/views/ui/skeleton"
 import { zonedDayStart } from "@maple/views/ui/shift-timeline"
+import type { UserId } from "@maple/primitives"
 import { Array as Arr, Option, Schema, String as Str } from "effect"
 import { AsyncData } from "foldkit"
 import { createLazy, type Html, type HtmlBuilder } from "foldkit/html"
@@ -101,6 +102,15 @@ const asPreview = (shift: OnCallShift): PreviewShift => ({
 	isOverride: shift.source.kind === "override",
 })
 
+/**
+ * Who the loaded member list still names. Unknown is everyone, as the saved schedule reads it:
+ * not loaded, or listing nobody.
+ */
+const presenceOf = (members: ReadonlyArray<OrgMember> | null) =>
+	members === null || members.length === 0
+		? undefined
+		: (userId: UserId) => Arr.some(members, (member) => member.userId === userId)
+
 const render = (
 	h: HtmlBuilder<Message>,
 	zone: string,
@@ -122,6 +132,7 @@ const render = (
 		range.startMs,
 		range.endMs,
 		nowMs,
+		presenceOf(members),
 	)
 	const overridesNote: ReadonlyArray<PreviewNote<Message>> =
 		overridesState === "failed" || overridesState === "retrying"

@@ -1,6 +1,6 @@
 {
 	"name": "@maple-dev/effect-sdk",
-	"version": "0.15.0",
+	"version": "0.17.1",
 	"description": "Maple observability SDK for Effect applications",
 	"keywords": [
 		"effect",
@@ -63,9 +63,6 @@
 		"typecheck": "tsrs --noEmit",
 		"test": "vitest run"
 	},
-	"dependencies": {
-		"std-env": "^4.0.0"
-	},
 	"devDependencies": {
 		"@effect/vitest": "catalog:effect",
 		"@maple/browser-session": "workspace:*",
@@ -77,6 +74,6 @@
 		"vitest": "catalog:"
 	},
 	"peerDependencies": {
-		"effect": "^4.0.0"
+		"effect": "^4.1.6"
 	}
 }

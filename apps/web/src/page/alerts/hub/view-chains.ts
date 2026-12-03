@@ -7,13 +7,12 @@ import { AsyncData } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { borderedBox } from "@maple/views/ui/bordered-box"
 import { confirmDialog } from "@maple/views/ui/confirm-dialog"
-import { empty, emptyDescription, emptyHeader, emptyMedia, emptyTitle } from "@maple/views/ui/empty"
+import { listEmpty } from "../../kit/list-empty"
 import { errorState } from "@maple/views/ui/error-state"
 import { icon, rowIcon } from "@maple/views/ui/icon"
 import * as Menu from "@maple/views/ui/menu"
 import type { MenuEntry } from "@maple/views/ui/menu-view"
 import { rowActionsMenu } from "@maple/views/ui/row-actions-menu"
-import { emptyActions } from "@maple/views/ui/signal-empty-state"
 import { skeleton } from "@maple/views/ui/skeleton"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import { tooltipTrigger } from "@maple/views/ui/tooltip-host"
@@ -22,13 +21,14 @@ import { typography } from "@maple/views/ui/typography"
 import { alert, alertDescription, alertTitle } from "@maple/views/ui/alert"
 import { sectionHeading } from "../../kit/section-heading"
 import { chainDeleteConfirm } from "../shared/chain-delete-confirm"
-import { chainHref, chainSummary, newChainHref } from "../shared/escalation-chains"
+import { cannotRespondCountText, chainHref, chainSummary, newChainHref } from "../shared/escalation-chains"
 import { memberName } from "../shared/org-members"
 import { Message } from "./message"
 import { type Model } from "./model"
 import { chainMenuId, chainRuleNames } from "./update"
 import { dividedList } from "@maple/views/ui/rule"
-import { canManageAlerts } from "../../kit/session-grants"
+import { canManageOnCall } from "../../kit/session-grants"
+import { rowWarning } from "../../kit/row-warning"
 import { gatedEntries, gatedLinkButton } from "../../kit/gated-controls"
 
 type H = HtmlBuilder<Message>
@@ -109,6 +109,11 @@ export const chainRow = (
 						},
 						[summary],
 					),
+					// Each person is counted once, however many steps page them.
+					...Option.match(cannotRespondCountText(chain, model.members), {
+						onNone: () => [],
+						onSome: (text) => [rowWarning(h, { icon: "AlertWarningIcon", text })],
+					}),
 				]),
 				hstack(h, { gap: "2", className: "shrink-0" }, [
 					typography(
@@ -128,7 +133,7 @@ export const chainRow = (
 					rowActionsMenu(h, {
 						slotId: menuId,
 						model: model.menus[menuId] ?? Menu.init(menuId),
-						entries: gatedEntries(model, "alerts:manage", entries),
+						entries: gatedEntries(model, "oncall:manage", entries),
 						label: `Actions for ${chain.name}`,
 						toParentMessage: (message) => Message.GotRowMenuMessage({ menuId, message }),
 					}),
@@ -139,26 +144,21 @@ export const chainRow = (
 }
 
 const chainsEmpty = (h: H, model: Model): Html =>
-	empty(
-		h,
-		[
-			emptyHeader(h, [
-				emptyMedia(h, { variant: "icon" }, [icon(h, "BellIcon", { size: 18 })]),
-				emptyTitle(h, ["No escalation chains yet"]),
-				emptyDescription(h, [
-					"A chain pages one set of destinations, waits for someone to acknowledge, then pages the next. A rule's severity tier can start one on top of its own destinations.",
-					...(canManageAlerts(model) ? [] : [" Ask an org admin to create one."]),
-				]),
-			]),
-			emptyActions(h, [
-				gatedLinkButton(h, model, "alerts:manage", { size: "sm", href: newChainHref() }, [
-					icon(h, "PlusIcon"),
-					"Create chain",
-				]),
+	listEmpty(h, {
+		icon: "BellIcon",
+		title: "No escalation chains yet",
+		description: [
+			"A chain pages one set of destinations, waits for someone to acknowledge, then pages the next. A rule's severity tier can start one on top of its own destinations.",
+			...(canManageOnCall(model) ? [] : [" Ask an org admin to create one."]),
+		],
+		actions: [
+			gatedLinkButton(h, model, "oncall:manage", { size: "sm", href: newChainHref() }, [
+				icon(h, "PlusIcon"),
+				"Create chain",
 			]),
 		],
-		"py-12",
-	)
+		docs: "escalationChains",
+	})
 
 /** The chains list, or its empty, loading or failed state. */
 export const chainsList = (
@@ -212,7 +212,7 @@ export const chainsSection = (h: H, model: Model): Html =>
 							? gatedLinkButton(
 									h,
 									model,
-									"alerts:manage",
+									"oncall:manage",
 									{ size: "sm", variant: "outline", href: newChainHref() },
 									[icon(h, "PlusIcon"), "New chain"],
 								)

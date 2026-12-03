@@ -11,7 +11,9 @@ import type * as ClerkScreens from "./clerk-screens"
 import { clerkCard } from "./clerk-card"
 import * as ClerkSignInView from "./clerk-sign-in-view"
 import * as AccountMenu from "./account-menu"
-import { accessOf, customerOf, hasPlanOf, needsRegion } from "./plan-gate"
+import { accessOf, customerOf, type CustomerSlot, hasPlanOf, needsRegion } from "./plan-gate"
+import type * as PricingCards from "./pricing-cards"
+import { hasLapsedPlan } from "../kit/billing/plan-gating"
 import * as SelectPlan from "./select-plan"
 import type * as QuickStart from "./quick-start"
 import { Message as QuickStartMessage } from "./quick-start"
@@ -91,8 +93,14 @@ const clerkWorkspace = (h: HtmlBuilder<Message>, model: Model, inputs: Inputs): 
 		),
 	)
 
-/** The header's account actions: the org switcher and the user menu. */
-const accountCluster = (h: HtmlBuilder<Message>, model: Model, inputs: Inputs, label: Html): Html => {
+/** The header's account actions: the org switcher (Clerk mode only) and the user menu. */
+export const accountCluster = (
+	h: HtmlBuilder<Message>,
+	model: Model,
+	inputs: Inputs,
+	label: Html,
+	isClerk: boolean = isClerkAuthEnabled,
+): Html => {
 	const orgName = Option.match(inputs.maybeOrganization, {
 		onNone: () => "Select organization",
 		onSome: (org) => org.name,
@@ -105,7 +113,7 @@ const accountCluster = (h: HtmlBuilder<Message>, model: Model, inputs: Inputs, l
 			view: MenuView.view,
 			viewInputs: {
 				entries: AccountMenu.userMenuEntries(h, inputs.maybeUser),
-				className: isClerkAuthEnabled ? "min-w-56" : "min-w-44",
+				className: isClerk ? "min-w-56" : "min-w-44",
 				side: "bottom",
 				align: "end",
 				sideOffset: 4,
@@ -129,19 +137,27 @@ const accountCluster = (h: HtmlBuilder<Message>, model: Model, inputs: Inputs, l
 			},
 			toParentMessage: toUserMenu,
 		})
-	if (!isClerkAuthEnabled) return userMenu([])
+	if (!isClerk) return userMenu([])
+	// New users have exactly one org; a switcher there only drew repeated clicks.
+	if (Option.isSome(inputs.maybeOrganization) && !AccountMenu.hasOrgChoice(inputs.memberships)) {
+		return userMenu([AccountMenu.orgLabel(h, orgName)])
+	}
 	return switcher(h, model, inputs, "end", ({ trigger, withTrigger }) =>
 		userMenu(
 			withTrigger(
 				button(
 					h,
-					{ variant: "outline", size: "sm", className: "pl-1.5 text-xs", attributes: trigger },
+					{ variant: "outline", size: "sm", className: "pl-1.5", attributes: trigger },
 					AccountMenu.orgTriggerChildren(h, orgName),
 				),
 			),
 		),
 	)
 }
+
+/** A new org is offered the no-card trial; one whose plan lapsed, a subscription. */
+const offerOf = (customer: CustomerSlot): PricingCards.Offer =>
+	hasLapsedPlan(customerOf(customer)) ? "Subscribe" : "Trial"
 
 /** The splash until the progress and the plan are known, then the step. */
 const quickStartView = Submodel.defineView<
@@ -166,10 +182,14 @@ const quickStartView = Submodel.defineView<
 				planStep: QuickStartTeamView.planStep(
 					h,
 					accessOf(inputs.customer) === "loading",
+					offerOf(inputs.customer),
 					h.submodel({
 						slotId: "quick-start-pricing",
 						model: model.pricing,
 						view: PricingCardsView.view,
+						viewInputs: {
+							offer: offerOf(inputs.customer),
+						},
 						toParentMessage: (message) => QuickStartMessage.GotPricingMessage({ message }),
 					}),
 				),

@@ -98,6 +98,13 @@ export class ClerkWebhookSecret extends Secret<ClerkWebhookSecret>()("CLERK_WEBH
 	environments: ["dev", "prod", "prod-eu"],
 }) {}
 
+// Google Ads fetches the conversion CSV with this as the Basic auth password. Only the default
+// region exports conversions; dev may hold its own value for local testing.
+export class GoogleAdsConversionsPassword extends Secret<GoogleAdsConversionsPassword>()(
+	"GOOGLE_ADS_CONVERSIONS_PASSWORD",
+	{ issuer: "maple", consumers: ["api"], environments: ["dev", "prod"] },
+) {}
+
 export class PreviewSigninKey extends Secret<PreviewSigninKey>()("PREVIEW_SIGNIN_KEY", {
 	issuer: "maple",
 	consumers: ["api"],
@@ -171,9 +178,18 @@ export class OtelIngestKey extends Secret<OtelIngestKey>()("MAPLE_OTEL_INGEST_KE
 	sharesProdValueWith: ["dev", "preview"],
 }) {}
 
+// Uploads the dashboard's source maps into Maple's own org at deploy (`source_maps:write` only). Prd
+// alone: dev and preview builds upload nothing.
+export class MapleSourceMapsApiKey extends Secret<MapleSourceMapsApiKey>()("MAPLE_SOURCEMAPS_API_KEY", {
+	issuer: "maple",
+	consumers: ["web"],
+	environments: PRD_ONLY,
+}) {}
+
 export class ProductEventsIngestKey extends Secret<ProductEventsIngestKey>()(
 	"MAPLE_PRODUCT_EVENTS_INGEST_KEY",
-	{ issuer: "maple", consumers: ["api"] },
+	// ai and alerting stamp an org's first data, which emits `first_data_received`.
+	{ issuer: "maple", consumers: ["api", "ai", "alerting"] },
 ) {}
 
 // Billing

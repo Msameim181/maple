@@ -1,9 +1,9 @@
-import { cva } from "class-variance-authority"
+import { variants } from "@maple/ui/lib/variants"
 
 // The small muted label that titles a group of fields, a stat, or a table column, in sentence case.
 // `overline` is the canonical section label, `label` the slightly larger stat-tile caption and
 // `mono` an uppercase machine tag.
-export const eyebrowVariants = cva("font-medium text-muted-foreground", {
+export const eyebrowVariants = variants("font-medium text-muted-foreground", {
 	defaultVariants: { variant: "overline" },
 	variants: {
 		variant: {
@@ -13,3 +13,20 @@ export const eyebrowVariants = cva("font-medium text-muted-foreground", {
 		},
 	},
 })
+
+/** The label's ink when it carries a state: the current step (`primary`), a failure, a warning. */
+export const eyebrowToneStyles = {
+	foreground: "text-foreground",
+	soft: "text-foreground-soft",
+	muted: "text-muted-foreground",
+	subtle: "text-foreground-subtle",
+	primary: "text-primary",
+	error: "text-severity-error",
+	warning: "text-severity-warn",
+} as const
+
+/** `micro` is the 9px label on canvas nodes and minimap ticks. */
+export const eyebrowSizeStyles = {
+	default: "",
+	micro: "text-4xs leading-3",
+} as const

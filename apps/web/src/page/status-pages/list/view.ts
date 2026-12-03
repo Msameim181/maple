@@ -1,6 +1,6 @@
 import type { StatusPageComponentStatus, StatusPageVisibility } from "@maple/domain"
 import type { V2StatusPageIncident } from "@maple/domain/http/v2"
-import { isStatusPageImageSource, statusPageOrgKey } from "@maple/domain/status-page"
+import { isStatusPageImageSource } from "@maple/domain/status-page"
 import { countLabel } from "@maple/ui/lib/format"
 import { cn } from "@maple/ui/lib/utils"
 import { Option, Array as Arr } from "effect"
@@ -42,8 +42,9 @@ import { emptyActions } from "@maple/views/ui/signal-empty-state"
 import {
 	newStatusPageHref,
 	publicAddress,
+	publicAddressOf,
 	publicPageLink,
-	publicUrl,
+	publicUrlOf,
 	STATUS_PAGE_BASE_URL,
 	statusPageHref,
 } from "../shared/commands"
@@ -63,12 +64,13 @@ import { gatedControl } from "../../kit/session-grants"
 import { typography } from "@maple/views/ui/typography"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import { stripClass } from "@maple/views/ui/rule"
+import { statusBadge } from "../../kit/status-badge"
 
 // `/status-pages`: one card per page with its components as visitors see them, their daily
 // uptime, open incidents and the next maintenance; the builder's on-ramp when there is none.
 
 type H = HtmlBuilder<Message>
-type ViewInputs = Readonly<{ nowMs: number; timeZone: string; orgKey: string }>
+type ViewInputs = Readonly<{ nowMs: number; timeZone: string; orgKey: Option.Option<string> }>
 
 /** The builder link; a disabled button for a viewer who may not edit status pages. */
 const newPageButton = (h: H, model: Model, label: string): Html =>
@@ -141,7 +143,7 @@ const VISIBILITY_BADGE = {
 
 const lastPublished = (h: H, summary: StatusPageSummary, inputs: ViewInputs): Html => {
 	const page = summary.page
-	if (page.draft) return badge(h, { variant: "meta" }, ["Draft"])
+	if (page.draft) return statusBadge(h, "draft")
 	if (page.last_publish_error !== null)
 		return typography(
 			h,
@@ -158,11 +160,11 @@ const lastPublished = (h: H, summary: StatusPageSummary, inputs: ViewInputs): Ht
 /** Open public page and Open dev preview for everyone; Edit and Delete for those who may change the page. */
 const pageMenuEntries = (
 	summary: StatusPageSummary,
-	orgKey: string,
+	orgKey: Option.Option<string>,
 	isEditable: boolean,
 ): ReadonlyArray<MenuEntry> => {
 	const page = summary.page
-	const open = openMenuEntries(publicPageLink(page, publicUrl(STATUS_PAGE_BASE_URL, orgKey, page.slug)))
+	const open = openMenuEntries(publicPageLink(page, publicUrlOf(STATUS_PAGE_BASE_URL, orgKey, page.slug)))
 	if (!isEditable) return open
 	return [
 		...open,
@@ -177,7 +179,7 @@ const pageMenu = (
 	h: H,
 	model: Model,
 	summary: StatusPageSummary,
-	orgKey: string,
+	orgKey: Option.Option<string>,
 	isEditable: boolean,
 ): Html => {
 	const menuId = rowMenuId(summary.page.id)
@@ -197,14 +199,16 @@ const pageIcon = (h: H, favicon: string | null): ReadonlyArray<Html> =>
 		: []
 
 /** The address visitors open, a link while the page is served; an internal page has none. */
-const pageAddress = (h: H, summary: StatusPageSummary, orgKey: string): Html => {
+const pageAddress = (h: H, summary: StatusPageSummary, orgKey: Option.Option<string>): Html => {
 	const page = summary.page
 	if (page.visibility === "internal")
 		return typography(h, { size: "xs", tone: "muted", truncate: true }, ["Members only, in Maple"])
-	const link = publicPageLink(page, publicUrl(STATUS_PAGE_BASE_URL, orgKey, page.slug))
-	const address = typography(h, { size: "xs", mono: true, truncate: true, as: "span" }, [
-		publicAddress(orgKey, page.slug),
-	])
+	if (Option.isNone(orgKey))
+		// A blank line of the same height until the org key lands, so the row does not shift.
+		return typography(h, { size: "xs", mono: true, truncate: true }, ["\u00a0"])
+	const text = publicAddress(orgKey.value, page.slug)
+	const link = publicPageLink(page, publicUrlOf(STATUS_PAGE_BASE_URL, orgKey, page.slug))
+	const address = typography(h, { size: "xs", mono: true, truncate: true, as: "span" }, [text])
 	return link._tag === "Open"
 		? textLink(
 				h,
@@ -219,7 +223,7 @@ const pageAddress = (h: H, summary: StatusPageSummary, orgKey: string): Html => 
 		: typography(
 				h,
 				{ size: "xs", tone: "muted", mono: true, truncate: true, attributes: [h.Title(link.reason)] },
-				[publicAddress(orgKey, page.slug)],
+				[text],
 			)
 }
 
@@ -290,7 +294,7 @@ const OVERALL_LABEL = {
 } as const satisfies Record<StatusPageComponentStatus, string>
 
 const draftMark = (h: H, incident: V2StatusPageIncident): ReadonlyArray<Html> =>
-	incident.published ? [] : [badge(h, { variant: "meta", size: "xs" }, ["Draft"])]
+	incident.published ? [] : [statusBadge(h, "draft", { size: "xs" })]
 
 const incidentsLine = (h: H, summary: StatusPageSummary): Html | null => {
 	const [first, ...rest] = summary.openIncidents
@@ -355,8 +359,11 @@ const statusStrip = (h: H, summary: StatusPageSummary, inputs: ViewInputs): Html
 
 // COMPONENTS
 
+// Below 640px of card (a phone) the 90-day strip takes a line of its own under the name, uptime and
+// status, instead of the table scrolling sideways.
 const COMPONENT_GRID =
-	"grid grid-cols-[minmax(140px,1fr)_minmax(180px,2.4fr)_72px_120px] items-center gap-x-5"
+	"grid grid-flow-row-dense grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-5 gap-y-1.5 @min-[640px]/components:grid-cols-[minmax(140px,1fr)_minmax(180px,2.4fr)_72px_120px]"
+const COMPONENT_STRIP = "col-span-3 @min-[640px]/components:col-span-1"
 
 /** Components under their group headings, in page order; a group shows where it first appears. */
 const groupsOf = (
@@ -395,15 +402,20 @@ const componentRow = (h: H, component: SummaryComponent): Html => {
 				statusDot(h, { tone: COMPONENT_STATUS_TONE[component.status] }),
 				typography(h, { size: "sm", truncate: true }, [component.name]),
 			]),
-			component.days.length === 0
-				? typography(h, { size: "xs", tone: "muted" }, [
-						component.monitored ? "Uptime hidden on the page" : "No monitor: set by hand",
-					])
-				: uptimeDaysStrip(h, {
-						days: component.days,
-						label: `${component.name}: ${uptime ?? "no checks"} over the last ${SUMMARY_UPTIME_DAYS} days`,
-					}),
-			typography(h, { size: "xs", mono: true, numeric: true, tone: "muted", className: "text-right" }, [
+			h.div(
+				[h.Class(cn("min-w-0", COMPONENT_STRIP))],
+				[
+					component.days.length === 0
+						? typography(h, { size: "xs", tone: "muted" }, [
+								component.monitored ? "Uptime hidden on the page" : "No monitor: set by hand",
+							])
+						: uptimeDaysStrip(h, {
+								days: component.days,
+								label: `${component.name}: ${uptime ?? "no checks"} over the last ${SUMMARY_UPTIME_DAYS} days`,
+							}),
+				],
+			),
+			typography(h, { size: "xs", numeric: true, tone: "muted", className: "text-right" }, [
 				uptime ?? "–",
 			]),
 			typography(
@@ -423,19 +435,23 @@ const componentRow = (h: H, component: SummaryComponent): Html => {
 
 const componentsTable = (h: H, summary: StatusPageSummary): Html =>
 	h.div(
-		[h.Class("overflow-x-auto")],
+		[h.Class("@container/components")],
 		[
 			h.div(
-				[h.Class("min-w-[640px] pb-1")],
+				[h.Class("pb-1")],
 				[
 					h.div(
 						[h.Class(cn(COMPONENT_GRID, "px-4 pt-3 pb-1"))],
 						[
 							eyebrow(h, {}, ["Component"]),
-							hstack(h, { justify: "between" }, [
-								eyebrow(h, {}, [`${SUMMARY_UPTIME_DAYS} days ago`]),
-								eyebrow(h, {}, ["Today"]),
-							]),
+							hstack(
+								h,
+								{ justify: "between", className: "hidden @min-[640px]/components:flex" },
+								[
+									eyebrow(h, {}, [`${SUMMARY_UPTIME_DAYS} days ago`]),
+									eyebrow(h, {}, ["Today"]),
+								],
+							),
 							eyebrow(h, { className: "text-right" }, ["Uptime"]),
 							eyebrow(h, { className: "text-right" }, ["Status"]),
 						],
@@ -503,7 +519,7 @@ const body = (h: H, model: Model, inputs: ViewInputs): Html => {
 	})
 }
 
-const deleteDialog = (h: H, model: Model, orgKey: string): Html => {
+const deleteDialog = (h: H, model: Model, orgKey: Option.Option<string>): Html => {
 	const page = Option.map(
 		Option.flatMap(Option.fromNullishOr(model.deletingPageId), (id) =>
 			Arr.findFirst(
@@ -518,7 +534,7 @@ const deleteDialog = (h: H, model: Model, orgKey: string): Html => {
 		model: model.deleteDialog,
 		toParentMessage: (message) => Message.GotDeleteDialogMessage({ message }),
 		title: `Delete ${Option.match(page, { onNone: () => "this status page", onSome: (p) => p.name })}?`,
-		description: `${Option.match(page, { onNone: () => "The page", onSome: (p) => publicAddress(orgKey, p.slug) })} goes offline and its components and incidents are deleted. This cannot be undone.`,
+		description: `${Option.match(page, { onNone: () => "The page", onSome: (p) => Option.getOrElse(publicAddressOf(orgKey, p.slug), () => p.name) })} goes offline and its components and incidents are deleted. This cannot be undone.`,
 		confirmLabel: "Delete status page",
 		isPending: model.isDeleting,
 		onConfirm: Message.ClickedConfirmDelete(),
@@ -536,15 +552,16 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 		h,
 		{
 			title: "Status pages",
+			description: "Status pages, public or members only, that show which services are up.",
 			actions: hasPages(model) ? newPageButton(h, model, "New status page") : undefined,
 		},
 		[
 			body(h, model, {
 				nowMs: model.nowMs ?? 0,
 				timeZone: inputs.context.timeZone,
-				orgKey: statusPageOrgKey(inputs.context.orgId),
+				orgKey: model.orgKey,
 			}),
-			deleteDialog(h, model, statusPageOrgKey(inputs.context.orgId)),
+			deleteDialog(h, model, model.orgKey),
 		],
 	),
 )

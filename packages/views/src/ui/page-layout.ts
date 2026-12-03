@@ -14,16 +14,8 @@ import type { Attribute, Html, HtmlBuilder } from "foldkit/html"
 
 type Children = ReadonlyArray<Html | string>
 
-export const pageLayoutRoot = <M>(
-	h: HtmlBuilder<M>,
-	children: Children,
-	className?: string,
-	attributes: ReadonlyArray<Attribute<M>> = [],
-): Html =>
-	h.div(
-		[h.DataAttribute("slot", "page-layout"), h.Class(cn(pageLayoutStyles, className)), ...attributes],
-		children,
-	)
+export const pageLayoutRoot = <M>(h: HtmlBuilder<M>, children: Children, className?: string): Html =>
+	h.div([h.DataAttribute("slot", "page-layout"), h.Class(cn(pageLayoutStyles, className))], children)
 
 /** `PageLayout.Title`: the one canonical page `<h1>`; `title` is the native tooltip when it truncates. */
 export const pageTitle = <M>(
@@ -37,12 +29,30 @@ export const pageTitle = <M>(
 		readonly level?: 1 | 2
 		/** A title that is a sentence (a status line): wraps onto a second line, never truncates. */
 		readonly wrap?: boolean
+		/** `row` sets a 32px line, so the title centres on a row of header actions. */
+		readonly leading?: "default" | "row"
+		/** A title that is machine text: a tool name, an id. */
+		readonly mono?: boolean
+		/** An unnamed item's stand-in name ("Untitled dashboard"), in muted ink. */
+		readonly placeholder?: boolean
+		/** A title that renames on click: it lightens on hover and press. */
+		readonly renamable?: boolean
 	},
 	children: Children,
 ): Html => {
 	const attributes = [
 		h.DataAttribute("slot", "page-title"),
-		h.Class(cn(options.wrap === true ? pageTitleWrapStyles : pageTitleStyles, options.className)),
+		h.Class(
+			cn(
+				options.wrap === true ? pageTitleWrapStyles : pageTitleStyles,
+				options.leading === "row" && "leading-8",
+				options.mono === true && "font-mono",
+				options.renamable === true &&
+					"cursor-pointer hover:text-foreground-soft active:text-foreground-soft",
+				options.placeholder === true && "text-muted-foreground",
+				options.className,
+			),
+		),
 		...(options.title === undefined ? [] : [h.Title(options.title)]),
 		...(options.attributes ?? []),
 	]

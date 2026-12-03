@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import {
 	AuditTrailPersistenceError,
 	type PullRequestEventJob,
+	type PullRequestSummary,
 	VcsInstallation,
 	VcsInstallationGoneError,
 	VcsProviderError,
@@ -55,6 +56,7 @@ import {
 } from "@maple/backend/services/integrations/vcs/PullRequestEventSink"
 import { WorkflowEventSink } from "@maple/backend/services/integrations/vcs/WorkflowEventSink"
 import { AuditEventSink } from "@maple/backend/services/integrations/vcs/AuditEventSink"
+import { Database, type DatabaseApi } from "@maple/backend/platform/DatabaseLive"
 import { ANY_REPO_SYNC_STATUS, VcsRepository } from "@maple/backend/services/integrations/vcs/VcsRepository"
 import { clampQueueDelaySeconds } from "@maple/backend/services/integrations/vcs/VcsSyncQueue"
 import {
@@ -439,6 +441,23 @@ describe("GithubProvider.webhookToJobs", () => {
 			if (job.kind !== "pull-request-event") return assert.fail("expected a pull-request job")
 			assert.strictEqual(job.body, "Fixes maple-issue:abc")
 			assert.strictEqual(job.title, "Fix the checkout crash")
+		}).pipe(Effect.provide(providerLayer())),
+	)
+
+	it.effect("carries the PR's own state, so an edit to a closed PR stays closed", () =>
+		Effect.gen(function* () {
+			const provider = yield* GithubProvider
+			const body = pullRequestBody({
+				action: "edited",
+				pull_request: { merged: false, merged_at: null, state: "closed" },
+			})
+			const jobs = yield* provider.webhookToJobs({
+				headers: { "x-github-event": "pull_request", "x-hub-signature-256": sign(body) },
+				rawBody: body,
+			})
+			const job = jobs[0]
+			if (job.kind !== "pull-request-event") return assert.fail("expected a pull-request job")
+			assert.strictEqual(job.prState, "closed")
 		}).pipe(Effect.provide(providerLayer())),
 	)
 
@@ -1248,6 +1267,7 @@ const BRANCH_INSTALLATION = Schema.decodeSync(VcsInstallation)({
 	suspendedAt: null,
 	ciTracesEnabled: true,
 	auditLogEnabled: true,
+	auditCategories: {},
 	repositoryDiscovery: null,
 	installedByUserId: "user_1",
 	createdAt: 0,
@@ -1550,6 +1570,72 @@ describe("VcsRepository", () => {
 			assert.ok(Schema.is(VcsRepoDecodeError)(findError(exit)))
 		}).pipe(Effect.provide(repoLayer(testDb)))
 	})
+
+	it.effect(
+		"a status transition that loses the race to a concurrent writer decides again on the new row",
+		() => {
+			const testDb = createTestDb(trackedDbs)
+			// Runs `write` once, right after the next statement, so the transition's read goes stale.
+			let pendingWrite: string | null = null
+			const racingDb = Layer.effect(
+				Database,
+				Effect.gen(function* () {
+					const inner = yield* Database
+					return {
+						execute: (fn) =>
+							inner.execute(fn).pipe(
+								Effect.tap(() => {
+									const write = pendingWrite
+									if (write === null) return Effect.void
+									pendingWrite = null
+									return Effect.promise(() => executeSql(testDb, write))
+								}),
+							),
+					} satisfies DatabaseApi
+				}),
+			).pipe(Layer.provide(testDb.layer))
+			const layer = VcsRepository.layer.pipe(Layer.provide(racingDb), Layer.provide(testEnv()))
+			return Effect.gen(function* () {
+				const repo = yield* VcsRepository
+				const installation = yield* repo.upsertInstallation({
+					orgId: asOrgId("org_race"),
+					provider: "github",
+					externalInstallationId: "77",
+					accountLogin: "octo",
+					accountType: "organization",
+					externalAccountId: "100",
+					accountAvatarUrl: null,
+					repositorySelection: "all",
+					installedByUserId: asUserId("user_1"),
+				})
+				yield* repo.transitionInstallationStatus(installation.id, "created", 1_000)
+				const markOf = () =>
+					Effect.promise(() =>
+						queryFirstRow<{ status: string; ms: number }>(
+							testDb,
+							`SELECT status, (extract(epoch FROM status_changed_at) * 1000)::float8 AS ms FROM vcs_installations WHERE id = $1`,
+							[installation.id],
+						),
+					)
+
+				// An older suspend lands between the read and the write: the retry still applies the delete.
+				pendingWrite = `UPDATE vcs_installations SET status = 'suspended', status_changed_at = to_timestamp(2) WHERE id = '${installation.id}'`
+				const applied = expectSome(
+					yield* repo.transitionInstallationStatus(installation.id, "deleted", 3_000),
+				)
+				assert.deepStrictEqual([applied.applied, applied.status], [true, "disconnected"])
+				assert.deepStrictEqual(yield* markOf(), { status: "disconnected", ms: 3_000 })
+
+				// A newer reactivation lands in between: the retry sees it and drops the older delete.
+				pendingWrite = `UPDATE vcs_installations SET status = 'active', status_changed_at = to_timestamp(6) WHERE id = '${installation.id}'`
+				const ignored = expectSome(
+					yield* repo.transitionInstallationStatus(installation.id, "deleted", 4_000),
+				)
+				assert.deepStrictEqual([ignored.applied, ignored.status], [false, "active"])
+				assert.deepStrictEqual(yield* markOf(), { status: "active", ms: 6_000 })
+			}).pipe(Effect.provide(layer))
+		},
+	)
 
 	it.effect(
 		"purgeInstallation deletes the installation with its repos + commits, leaving other installations intact",
@@ -2062,6 +2148,21 @@ describe("VcsSyncService orchestrator", () => {
 		readonly forwardedAudit?: Array<{ orgId: string; action: string }>
 		/** The audit sink fails every write. */
 		readonly auditWriteFails?: boolean
+		/** The open pull requests the stubbed provider lists for any branch. */
+		readonly pullRequests?: ReadonlyArray<PullRequestSummary>
+		readonly pullRequestsError?: VcsRateLimitedError
+		/** The `head` of every pull request listing the stubbed provider was asked for. */
+		readonly pullRequestHeads?: Array<string | undefined>
+		/** What the stubbed provider answers for a repository's refused pushes; none by default. */
+		readonly refusedPushes?: (repoName: string) => ReturnType<VcsProviderClient["fetchRefusedPushes"]>
+		/** Each refused-push read the stubbed provider served: the repository and its cursor. */
+		readonly refusedPushReads?: Array<{ repo: string; sinceMs: number }>
+		/** False when the stubbed installation has not granted access to rule insights. */
+		readonly ruleSuitesReadable?: boolean
+		/** The audit sink fails the write of this event id only. */
+		readonly auditWriteFailsOn?: string
+		/** The audit sink fails the write of this event id only. */
+		readonly auditWriteFailsOn?: string
 		/** CI job logs the sync service forwarded, read to the end. */
 		readonly forwardedLogs?: Array<{ orgId: string; jobId: string; lines: ReadonlyArray<string> }>
 		/** The lines the stubbed provider serves as any job's log. */
@@ -2152,6 +2253,24 @@ describe("VcsSyncService orchestrator", () => {
 					: opts.workflowAnnotationsError
 						? Effect.fail(opts.workflowAnnotationsError)
 						: Effect.succeed(opts.workflowAnnotations ?? []),
+			canReadRuleSuites: () => Effect.succeed(opts.ruleSuitesReadable ?? true),
+			fetchRefusedPushes: (_installation, repo, request) =>
+				Effect.sync(() =>
+					opts.refusedPushReads?.push({ repo: repo.name, sinceMs: request.sinceMs }),
+				).pipe(
+					Effect.andThen(
+						opts.refusedPushes?.(repo.name) ??
+							Effect.succeed({ events: [], newestMs: undefined, truncated: false }),
+					),
+				),
+			fetchPullRequests: (_installation, _repo, request) =>
+				Effect.sync(() => opts.pullRequestHeads?.push(request.head)).pipe(
+					Effect.andThen(
+						opts.pullRequestsError === undefined
+							? Effect.succeed(opts.pullRequests ?? [])
+							: Effect.fail(opts.pullRequestsError),
+					),
+				),
 			canReadWorkflowLogs: () =>
 				opts.workflowLogsCheckHang === undefined
 					? Effect.succeed(opts.workflowLogsReadable ?? true)
@@ -2217,7 +2336,7 @@ describe("VcsSyncService orchestrator", () => {
 				? Layer.empty
 				: Layer.succeed(AuditEventSink, {
 						onAuditEvent: (orgId, event) =>
-							opts.auditWriteFails === true
+							opts.auditWriteFails === true || opts.auditWriteFailsOn === event.providerEventId
 								? Effect.fail(
 										new AuditTrailPersistenceError({
 											message: "The audit trail could not be written",
@@ -2495,6 +2614,367 @@ describe("VcsSyncService orchestrator", () => {
 			yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(auditJob("42", "team.created")))
 			assert.strictEqual(forwardedAudit.length, 2)
 		}).pipe(Effect.provide(orchestratorLayer(testDb, { sent: [], forwardedAudit })))
+	})
+
+	it.effect("forwards an audit event only when the org collects its category", () => {
+		const testDb = createTestDb(trackedDbs)
+		const forwardedAudit: Array<{ orgId: string; action: string }> = []
+		return Effect.gen(function* () {
+			const svc = yield* VcsSyncService
+			const repo = yield* VcsRepository
+			const orgId = asOrgId("org_audit_categories")
+			yield* seedInstallation(repo, orgId)
+			const installation = yield* repo.resolveInstallation("github", "42")
+			if (Option.isNone(installation)) return assert.fail("installation not seeded")
+			const send = (action: string) =>
+				svc.processMessage(Schema.encodeSync(VcsSyncJob)(auditJob("42", action)))
+
+			// Defaults: force pushes are collected, branch creations are not.
+			yield* send("push.forced")
+			yield* send("create.branch")
+			// Two saves of different categories both stick.
+			yield* repo.setAuditCategories(orgId, installation.value.id, { forcePushes: false })
+			const saved = yield* repo.setAuditCategories(orgId, installation.value.id, { refCreations: true })
+			assert.deepStrictEqual(saved, Option.some({ forcePushes: false, refCreations: true }))
+			yield* send("push.forced")
+			yield* send("create.tag")
+			// An action outside every category, from an older job, still lands.
+			yield* send("workflow_run.completed")
+			assert.deepStrictEqual(
+				Arr.map(forwardedAudit, (row) => row.action),
+				["push.forced", "create.tag", "workflow_run.completed"],
+			)
+			const stored = yield* repo.resolveInstallation("github", "42")
+			assert.deepStrictEqual(
+				Option.map(stored, (row) => row.auditCategories),
+				Option.some({ forcePushes: false, refCreations: true }),
+			)
+		}).pipe(Effect.provide(orchestratorLayer(testDb, { sent: [], forwardedAudit })))
+	})
+
+	it.effect(
+		"names a force push to someone else's pull request branch, and keeps it when GitHub cannot say",
+		() => {
+			const pullRequest = (authorLogin: string): PullRequestSummary => ({
+				number: 12,
+				title: "Add retries",
+				url: "https://github.com/acme/api/pull/12",
+				authorLogin,
+				state: "open",
+				headRef: "feature/x",
+				baseRef: "main",
+				isDraft: false,
+				updatedAtMs: 1_700_000_000_000,
+				mergedAtMs: null,
+				mergeCommitSha: null,
+			})
+			const forcePush: VcsSyncJob = {
+				...auditJob("42", "push.forced"),
+				forcedBranch: {
+					repository: { externalRepoId: "7", owner: "acme", name: "api" },
+					branch: "feature/x",
+				},
+			}
+			const run = (opts: Pick<StubOpts, "pullRequests" | "pullRequestsError">) => {
+				const testDb = createTestDb(trackedDbs)
+				const forwardedAudit: Array<{ orgId: string; action: string }> = []
+				const pullRequestHeads: Array<string | undefined> = []
+				return Effect.gen(function* () {
+					const svc = yield* VcsSyncService
+					yield* seedInstallation(yield* VcsRepository, asOrgId("org_force_push"))
+					yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(forcePush))
+					return { actions: Arr.map(forwardedAudit, (row) => row.action), pullRequestHeads }
+				}).pipe(
+					Effect.provide(
+						orchestratorLayer(testDb, { sent: [], forwardedAudit, pullRequestHeads, ...opts }),
+					),
+				)
+			}
+			return Effect.gen(function* () {
+				// The pusher is `octocat`; logins compare without case.
+				const foreign = yield* run({ pullRequests: [pullRequest("OctoCat"), pullRequest("alice")] })
+				assert.deepStrictEqual(foreign, {
+					actions: ["push.forced.non_author"],
+					pullRequestHeads: ["acme:feature/x"],
+				})
+				const own = yield* run({ pullRequests: [pullRequest("OctoCat")] })
+				assert.deepStrictEqual(own.actions, ["push.forced"])
+				const noPullRequest = yield* run({ pullRequests: [] })
+				assert.deepStrictEqual(noPullRequest.actions, ["push.forced"])
+				// Merged before the worker asked, so it was open at the push.
+				const mergedSince = yield* run({
+					pullRequests: [
+						{ ...pullRequest("alice"), state: "merged", mergedAtMs: 1_700_000_060_000 },
+					],
+				})
+				assert.deepStrictEqual(mergedSince.actions, ["push.forced.non_author"])
+				// Closed, then edited after the push: being changed later does not make it open at the push.
+				const closedBefore = yield* run({
+					pullRequests: [
+						{ ...pullRequest("alice"), state: "closed", updatedAtMs: 1_700_000_060_000 },
+					],
+				})
+				assert.deepStrictEqual(closedBefore.actions, ["push.forced"])
+				const lookupFailed = yield* run({
+					pullRequestsError: new VcsRateLimitedError({
+						message: "rate limited",
+						retryAfterSeconds: 60,
+					}),
+				})
+				assert.deepStrictEqual(lookupFailed.actions, ["push.forced"])
+			})
+		},
+	)
+
+	describe("rule suite scan", () => {
+		const scanJob: VcsSyncJob = {
+			kind: "rule-suite-scan",
+			provider: "github",
+			externalInstallationId: "42",
+		}
+		const repoNamed = (name: string, externalRepoId: string) => ({
+			...oneRepo[0],
+			externalRepoId,
+			name,
+			fullName: `octo/${name}`,
+			htmlUrl: `https://github.com/octo/${name}`,
+		})
+		const REFUSED_AT = 1_700_000_000_000
+		const refusal = {
+			provider: "github" as const,
+			providerEventId: "rule-suite-11",
+			account: "octo",
+			occurredAtMs: REFUSED_AT,
+			actor: { type: "user" as const, id: "9", name: "mallory" },
+			action: "rule_suite.failed",
+			category: "permission" as const,
+			outcome: "denied" as const,
+		}
+		const refusedPushes = (name: string) =>
+			name === "locked"
+				? Effect.fail(new VcsRepoUnavailableError({ message: "rule insights: 404" }))
+				: name === "api"
+					? Effect.succeed({ events: [refusal], newestMs: REFUSED_AT, truncated: false })
+					: Effect.succeed({ events: [], newestMs: undefined, truncated: false })
+
+		it.effect("writes each repository's refused pushes and reads on from where it stopped", () => {
+			const testDb = createTestDb(trackedDbs)
+			const forwardedAudit: Array<{ orgId: string; action: string }> = []
+			const refusedPushReads: Array<{ repo: string; sinceMs: number }> = []
+			return Effect.gen(function* () {
+				const svc = yield* VcsSyncService
+				const repo = yield* VcsRepository
+				const orgId = asOrgId("org_rule_suites")
+				const installation = yield* seedInstallation(repo, orgId)
+				yield* repo.upsertRepositories(installation, [
+					repoNamed("api", "7"),
+					repoNamed("locked", "8"),
+					{ ...repoNamed("old", "9"), isArchived: true },
+				])
+				const scan = svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+				yield* scan
+				yield* scan
+				assert.deepStrictEqual(forwardedAudit, [
+					{ orgId, action: "rule_suite.failed" },
+					{ orgId, action: "rule_suite.failed" },
+				])
+				const firstRead = -60 * 60 * 1000
+				// The archived repository is never read; the one GitHub refused keeps its first window.
+				assert.deepStrictEqual(
+					Arr.sort(
+						Arr.map(refusedPushReads, (read) => `${read.repo}@${read.sinceMs}`),
+						Str.Order,
+					),
+					Arr.sort(
+						[
+							`api@${firstRead}`,
+							`api@${REFUSED_AT}`,
+							`locked@${firstRead}`,
+							`locked@${firstRead}`,
+						],
+						Str.Order,
+					),
+				)
+
+				// An org that stops collecting refused pushes is not read at all.
+				yield* repo.setAuditCategories(orgId, installation.id, { refusedPushes: false })
+				yield* scan
+				assert.strictEqual(refusedPushReads.length, 4)
+			}).pipe(
+				Effect.provide(
+					orchestratorLayer(testDb, { sent: [], forwardedAudit, refusedPushes, refusedPushReads }),
+				),
+			)
+		})
+
+		it.effect("turned off and on again, reads only from when it was turned back on", () => {
+			const testDb = createTestDb(trackedDbs)
+			const refusedPushReads: Array<{ repo: string; sinceMs: number }> = []
+			return Effect.gen(function* () {
+				const svc = yield* VcsSyncService
+				const repo = yield* VcsRepository
+				const orgId = asOrgId("org_rule_suites_toggle")
+				const installation = yield* seedInstallation(repo, orgId)
+				yield* repo.upsertRepositories(installation, [repoNamed("api", "7")])
+				const scan = svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+				yield* scan
+				yield* repo.setAuditCategories(orgId, installation.id, { refusedPushes: false })
+				yield* TestClock.adjust("2 hours")
+				yield* repo.setAuditCategories(orgId, installation.id, { refusedPushes: true })
+				yield* scan
+				const twoHours = 2 * 60 * 60 * 1000
+				assert.deepStrictEqual(
+					Arr.map(refusedPushReads, (read) => read.sinceMs),
+					[-60 * 60 * 1000, twoHours],
+				)
+			}).pipe(
+				Effect.provide(
+					orchestratorLayer(testDb, {
+						sent: [],
+						forwardedAudit: [],
+						refusedPushReads,
+						refusedPushes,
+					}),
+				),
+			)
+		})
+
+		it.effect("skips an installation that never granted rule insights", () => {
+			const testDb = createTestDb(trackedDbs)
+			const refusedPushReads: Array<{ repo: string; sinceMs: number }> = []
+			return Effect.gen(function* () {
+				const svc = yield* VcsSyncService
+				const repo = yield* VcsRepository
+				const installation = yield* seedInstallation(repo, asOrgId("org_rule_suites_denied"))
+				yield* repo.upsertRepositories(installation, [repoNamed("api", "7")])
+				yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+				assert.deepStrictEqual(refusedPushReads, [])
+			}).pipe(
+				Effect.provide(
+					orchestratorLayer(testDb, {
+						sent: [],
+						forwardedAudit: [],
+						refusedPushReads,
+						ruleSuitesReadable: false,
+					}),
+				),
+			)
+		})
+
+		it.effect("retries the batch once GitHub allows it, keeping what the other repositories read", () => {
+			const testDb = createTestDb(trackedDbs)
+			const sent: Array<VcsSyncJob> = []
+			const sentDelays: Array<number | undefined> = []
+			const refusedPushReads: Array<{ repo: string; sinceMs: number }> = []
+			return Effect.gen(function* () {
+				const svc = yield* VcsSyncService
+				const repo = yield* VcsRepository
+				const installation = yield* seedInstallation(repo, asOrgId("org_rule_suites_limited"))
+				yield* repo.upsertRepositories(installation, [repoNamed("api", "7"), repoNamed("busy", "8")])
+				yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+				assert.deepStrictEqual(sent, [scanJob])
+				assert.deepStrictEqual(sentDelays, [120])
+				// The retry reads `api` on from its cursor.
+				yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+				assert.isTrue(
+					Arr.some(refusedPushReads, (read) => read.repo === "api" && read.sinceMs === REFUSED_AT),
+				)
+			}).pipe(
+				Effect.provide(
+					orchestratorLayer(testDb, {
+						sent,
+						sentDelays,
+						forwardedAudit: [],
+						refusedPushReads,
+						refusedPushes: (name) =>
+							name === "busy"
+								? Effect.fail(
+										new VcsRateLimitedError({
+											message: "secondary limit",
+											retryAfterSeconds: 120,
+										}),
+									)
+								: refusedPushes(name),
+					}),
+				),
+			)
+		})
+
+		it.effect(
+			"after a failed write, reads on from just before the first refusal it did not write",
+			() => {
+				const testDb = createTestDb(trackedDbs)
+				const forwardedAudit: Array<{ orgId: string; action: string }> = []
+				const refusedPushReads: Array<{ repo: string; sinceMs: number }> = []
+				const second = {
+					...refusal,
+					providerEventId: "rule-suite-12",
+					occurredAtMs: REFUSED_AT + 60_000,
+				}
+				return Effect.gen(function* () {
+					const svc = yield* VcsSyncService
+					const repo = yield* VcsRepository
+					const installation = yield* seedInstallation(repo, asOrgId("org_rule_suites_write"))
+					yield* repo.upsertRepositories(installation, [repoNamed("api", "7")])
+					const scan = svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+					// The job itself succeeds: the failed write is that repository's alone.
+					yield* scan
+					assert.strictEqual(forwardedAudit.length, 1)
+					yield* scan
+					assert.deepStrictEqual(
+						Arr.map(refusedPushReads, (read) => read.sinceMs),
+						[-60 * 60 * 1000, REFUSED_AT + 59_999],
+					)
+				}).pipe(
+					Effect.provide(
+						orchestratorLayer(testDb, {
+							sent: [],
+							forwardedAudit,
+							refusedPushReads,
+							auditWriteFailsOn: "rule-suite-12",
+							refusedPushes: () =>
+								Effect.succeed({
+									events: [refusal, second],
+									newestMs: second.occurredAtMs,
+									truncated: false,
+								}),
+						}),
+					),
+				)
+			},
+		)
+
+		it.effect(
+			"hands the repositories past one batch to a follow-up scan, after the last one read",
+			() => {
+				const testDb = createTestDb(trackedDbs)
+				const sent: Array<VcsSyncJob> = []
+				return Effect.gen(function* () {
+					const svc = yield* VcsSyncService
+					const repo = yield* VcsRepository
+					const installation = yield* seedInstallation(repo, asOrgId("org_rule_suites_batch"))
+					yield* repo.upsertRepositories(
+						installation,
+						Arr.makeBy(51, (i) => repoNamed(`r${i}`, String(100 + i))),
+					)
+					yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(scanJob))
+					const follow = sent[0]
+					if (follow?.kind !== "rule-suite-scan") return assert.fail("no follow-up scan")
+					const read = yield* repo.listRuleSuiteScanTargets(installation.id, undefined, 50)
+					assert.strictEqual(
+						follow.afterRepositoryId,
+						Arr.last(read).pipe(
+							Option.map((r) => r.id),
+							Option.getOrUndefined,
+						),
+					)
+
+					// The follow-up reads the one repository left and stops.
+					yield* svc.processMessage(Schema.encodeSync(VcsSyncJob)(follow))
+					assert.strictEqual(sent.length, 1)
+				}).pipe(Effect.provide(orchestratorLayer(testDb, { sent, forwardedAudit: [] })))
+			},
+		)
 	})
 
 	it.effect("holds an audit event for an installation a connect has not stored yet, then gives up", () => {
@@ -4391,6 +4871,142 @@ describe("VcsSyncService orchestrator", () => {
 		)
 	}
 
+	// Queue jobs can be retried or reordered: a status event older than the last applied
+	// one is ignored, while a newer one (a real reconnect) still applies.
+	const statusJob = (
+		reason: "created" | "updated" | "unsuspend" | "suspend" | "deleted",
+		eventAt: number,
+	) =>
+		Schema.encodeSync(VcsSyncJob)({
+			kind: "installation-sync",
+			provider: "github",
+			externalInstallationId: "42",
+			reason,
+			eventAt,
+		})
+
+	it.effect("a late 'created' processed after 'deleted' does not revive the installation", () => {
+		const testDb = createTestDb(trackedDbs)
+		const sent: Array<VcsSyncJob> = []
+		return Effect.gen(function* () {
+			const svc = yield* VcsSyncService
+			const repo = yield* VcsRepository
+			yield* seedInstallation(repo, asOrgId("org_orch"))
+			yield* svc.processMessage(statusJob("deleted", 2_000))
+			yield* svc.processMessage(statusJob("created", 1_000))
+			const inst = yield* repo.resolveInstallation("github", "42")
+			assert.ok(Option.isSome(inst))
+			assert.strictEqual(inst.value.status, "disconnected")
+			assert.strictEqual(sent.length, 0)
+		}).pipe(Effect.provide(orchestratorLayer(testDb, { sent, repos: oneRepo })))
+	})
+
+	it.effect("a reconnect newer than 'deleted' revives the installation and re-syncs", () => {
+		const testDb = createTestDb(trackedDbs)
+		const sent: Array<VcsSyncJob> = []
+		return Effect.gen(function* () {
+			const svc = yield* VcsSyncService
+			const repo = yield* VcsRepository
+			yield* seedInstallation(repo, asOrgId("org_orch"))
+			yield* svc.processMessage(statusJob("deleted", 1_000))
+			yield* svc.processMessage(statusJob("updated", 2_000))
+			const inst = yield* repo.resolveInstallation("github", "42")
+			assert.ok(Option.isSome(inst))
+			assert.strictEqual(inst.value.status, "active")
+			assert.strictEqual(sent.length, 1)
+		}).pipe(Effect.provide(orchestratorLayer(testDb, { sent, repos: oneRepo })))
+	})
+
+	for (const [first, second, expected] of [
+		[{ reason: "unsuspend", at: 2_000 }, { reason: "suspend", at: 1_000 }, "active"],
+		[{ reason: "suspend", at: 2_000 }, { reason: "unsuspend", at: 1_000 }, "suspended"],
+	] as const) {
+		it.effect(`swapped ${second.reason}/${first.reason} ends in the newer state (${expected})`, () => {
+			const testDb = createTestDb(trackedDbs)
+			const sent: Array<VcsSyncJob> = []
+			return Effect.gen(function* () {
+				const svc = yield* VcsSyncService
+				const repo = yield* VcsRepository
+				yield* seedInstallation(repo, asOrgId("org_orch"))
+				yield* svc.processMessage(statusJob(first.reason, first.at))
+				yield* svc.processMessage(statusJob(second.reason, second.at))
+				const inst = yield* repo.resolveInstallation("github", "42")
+				assert.ok(Option.isSome(inst))
+				assert.strictEqual(inst.value.status, expected)
+			}).pipe(Effect.provide(orchestratorLayer(testDb, { sent, repos: oneRepo })))
+		})
+	}
+
+	it.effect("a connect superseded by a newer 'deleted' settles its repository discovery as failed", () => {
+		const testDb = createTestDb(trackedDbs)
+		const sent: Array<VcsSyncJob> = []
+		return Effect.gen(function* () {
+			const svc = yield* VcsSyncService
+			const repo = yield* VcsRepository
+			const installation = yield* seedInstallation(repo, asOrgId("org_orch"))
+			yield* repo.upsertInstallation({
+				...installation,
+				repositoryDiscovery: { _tag: "Pending", requestId: "connect-1" },
+			})
+			yield* svc.processMessage(statusJob("deleted", 2_000))
+			yield* svc.processMessage({
+				kind: "installation-sync",
+				provider: "github",
+				externalInstallationId: "42",
+				reason: "created",
+				requestId: "connect-1",
+				eventAt: 1_000,
+			})
+			const inst = yield* repo.resolveInstallation("github", "42")
+			assert.ok(Option.isSome(inst))
+			assert.strictEqual(inst.value.status, "disconnected")
+			const discovery = yield* discoveryOf(repo)
+			assert.strictEqual(discovery?._tag, "Failed")
+			assert.strictEqual(discovery?.requestId, "connect-1")
+			assert.strictEqual(sent.length, 0)
+		}).pipe(Effect.provide(orchestratorLayer(testDb, { sent, repos: oneRepo })))
+	})
+
+	// The gone verdict is dated when its job started, so a reactivation sent while the
+	// provider call was in flight is newer and still applies.
+	it.effect("a delayed 'gone' verdict does not make a newer reactivation stale", () => {
+		const testDb = createTestDb(trackedDbs)
+		const sent: Array<VcsSyncJob> = []
+		const reached = Promise.withResolvers<void>()
+		const release = Promise.withResolvers<void>()
+		return Effect.gen(function* () {
+			const svc = yield* VcsSyncService
+			const repo = yield* VcsRepository
+			yield* seedInstallation(repo, asOrgId("org_orch"))
+			yield* seedRepo(repo)
+			const running = yield* Effect.forkChild(
+				svc.processMessage(Schema.encodeSync(VcsSyncJob)(backfillJob)),
+			)
+			yield* Effect.promise(() => reached.promise)
+			yield* TestClock.adjust(Duration.millis(2_000))
+			release.resolve()
+			yield* Fiber.join(running)
+			const gone = yield* repo.resolveInstallation("github", "42")
+			assert.ok(Option.isSome(gone))
+			assert.strictEqual(gone.value.status, "disconnected")
+			yield* svc.processMessage(statusJob("unsuspend", 1_000))
+			const inst = yield* repo.resolveInstallation("github", "42")
+			assert.ok(Option.isSome(inst))
+			assert.strictEqual(inst.value.status, "active")
+		}).pipe(
+			Effect.provide(
+				orchestratorLayer(testDb, {
+					sent,
+					onFetchCommits: () => {
+						reached.resolve()
+						return release.promise
+					},
+					fetchCommitsError: new VcsInstallationGoneError({ message: "installation gone" }),
+				}),
+			),
+		)
+	})
+
 	// Deleting a branch that has no local row is a reported no-op: no failure, no queue
 	// work, and crucially no retarget even if the (absent) name equals the tracked one.
 	it.effect("branch-event delete of an absent branch is a no-op (no retarget)", () => {
@@ -4651,6 +5267,7 @@ describe("GithubProvider rate-limit handling", () => {
 		suspendedAt: null,
 		ciTracesEnabled: true,
 		auditLogEnabled: true,
+		auditCategories: {},
 		repositoryDiscovery: null,
 		installedByUserId: "user_1",
 		createdAt: 0,

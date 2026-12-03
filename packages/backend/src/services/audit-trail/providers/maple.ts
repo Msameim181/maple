@@ -25,6 +25,7 @@ const CATEGORY_BY_RESOURCE = {
 	api_key: "credential",
 	attribute_mapping: "configuration",
 	ingest_rule: "configuration",
+	source_map: "configuration",
 	data_source: "configuration",
 	dashboard: "resource",
 	chat_integration: "configuration",
@@ -51,9 +52,12 @@ const CATEGORY_BY_RESOURCE = {
 	// Automatic approval lets the reviewer count toward a merge, so its setup reads as a grant.
 	code_review: "permission",
 	cost_source: "configuration",
+	cost_service_link: "configuration",
 	cost_source_key: "credential",
 	member: "membership",
 	organization: "configuration",
+	// A custom role is a set of grants.
+	role: "permission",
 	scrape_target: "configuration",
 	uptime_monitor: "configuration",
 	slo: "configuration",

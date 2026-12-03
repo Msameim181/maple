@@ -62,6 +62,14 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		session: "none",
 	},
 	{
+		path: "/lab/uptime-allowance",
+		title: "Uptime monitor allowance",
+		description:
+			"The new-monitor form saying what one more monitor costs: a paid plan past its 10, the last included one, a trial at its cap, and under it (`?state=billed|last|trial|free`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
 		path: "/lab/list-keys",
 		title: "List keys",
 		description:
@@ -78,10 +86,34 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		session: "none",
 	},
 	{
+		path: "/lab/ingest-rules",
+		title: "Ingest rules",
+		description:
+			"The ingestion tab's rule list with each rule's last 24 hours and suggested rules, a saved rule's Impact panel (drop, sampling, redact, idle) and a new rule's 24 hour estimate (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
 		path: "/lab/audit-log",
 		title: "Audit log",
 		description:
 			"The settings audit log over fixtures: changes, data access, filters, an expanded entry, an unknown lookup, empty, failing and loading (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/traces",
+		title: "Traces",
+		description:
+			"The traces list over fixtures: the span name search, the filter rail and its chips, each re-reading the fixtures (`?q=` starts a search).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/grouping-rules",
+		title: "Error grouping rules",
+		description:
+			"Settings > Automation's error grouping rules editor: merge and frame rules, none yet, loading, a failed read, a refused save with a problem under each rule it names, and a member who cannot edit (`?state=populated|empty|loading|error|invalid|member`).",
 		kind: "lab",
 		session: "none",
 	},
@@ -105,7 +137,31 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		path: "/lab/members",
 		title: "Members",
 		description:
-			"The settings members tab as an admin, with a role change on its inline confirm strip and saving (`?state=`).",
+			"The settings members tab as an admin, with a change to admin on its inline confirm strip and saving, and the role picker open on the custom roles (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/roles",
+		title: "Roles",
+		description:
+			"The settings Roles tab as an admin and as a member, loading, failed, the create dialog and the delete dialog moving three members (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/role-editor",
+		title: "Role editor",
+		description:
+			"A role's editor: a custom role with unsaved changes compared with Member, the built-in Engineer role read-only, and a role nobody holds (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/incident-actions",
+		title: "Incident actions",
+		description:
+			"The incident page open, acknowledged, asking before a resolve by hand, resolved and locked for an analyst, and a rule's History tab with time to acknowledge (`?state=`).",
 		kind: "lab",
 		session: "none",
 	},
@@ -126,10 +182,18 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		session: "none",
 	},
 	{
+		path: "/lab/ingest-rule",
+		title: "Ingest rule editor",
+		description:
+			"The ingest rule editor building a parse rule over fixture logs: JSON with severity, grok on access logs, and several steps (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
 		path: "/lab/escalation-editor",
 		title: "Escalation chain editor",
 		description:
-			"The escalation chain editor page new, populated, with a step inserted, invalid, asking to delete or to leave, read-only and with a long chain (`?state=`).",
+			"The escalation chain editor page new, populated, with a step inserted, invalid, asking to delete or to leave, read-only, with a long chain and paging someone whose role cannot respond (`?state=`).",
 		kind: "lab",
 		session: "none",
 	},
@@ -169,7 +233,7 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		path: "/lab/billing-orgs",
 		title: "Billing orgs",
 		description:
-			"The Billing tab for a member org, a billing org with members, and a standalone org linking to another (`?state=`).",
+			"The Billing tab for a member org, a billing org with members, a standalone org linking to another, and an org on the no-card trial (`?state=`).",
 		kind: "lab",
 		session: "none",
 	},
@@ -234,6 +298,30 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		title: "Dashboard share",
 		description:
 			"The dashboard's Share dialog, open: not shared, shared with no expiry, a link that expires and one that already has (`?state=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/install-modal",
+		title: "Install a collector",
+		description:
+			"The collector install dialog on the infra pages, open on a fixture key: Kubernetes (Helm, Alchemy or Terraform), Docker and Host (`?tab=`).",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/ios-app-prompt",
+		title: "iPhone app prompt",
+		description:
+			"The sidebar's card that points a signed-in user at the iPhone app: App Store badge, a QR code on desktop, and a dismiss that sticks per user.",
+		kind: "lab",
+		session: "none",
+	},
+	{
+		path: "/lab/trial-banners",
+		title: "Trial banners",
+		description:
+			"The no-card trial's banners over fixtures: signals at their cap, the last days, a cap coming up, and the trial ended.",
 		kind: "lab",
 		session: "none",
 	},
@@ -461,6 +549,14 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		session: "none",
 	},
 	{
+		path: "/lab/agent-evals",
+		title: "Agent evals",
+		description:
+			"The `/agent-sessions/evals` tab, the faithfulness evaluator's page (regressing, with eval errors) and a session's Scores group over a fixture week (?view=list|empty|detail|failing|session).",
+		kind: "lab",
+		session: "none",
+	},
+	{
 		path: "/lab/mcp",
 		title: "MCP hub",
 		description:
@@ -524,6 +620,14 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		session: "none",
 	},
 	{
+		path: "/lab/metric-exemplars",
+		title: "Metric exemplars",
+		description:
+			"The metric page for a latency histogram over one hour with a slow dependency at 0:38: exemplar dots on the p95 line, the Exemplars table, ?display=distribution for the bucket heatmap (click a cell to narrow the table); ?state=empty has no exemplars, ?state=failed fails both reads.",
+		kind: "lab",
+		session: "none",
+	},
+	{
 		path: "/lab/service-map-runtimes",
 		title: "Service map runtimes",
 		description:
@@ -575,7 +679,7 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		path: "/lab/product-analytics",
 		title: "Product analytics",
 		description:
-			"The Events, Funnels and Paths tabs over fixture events: populated, empty, loading, a new funnel's suggestions, a failed funnel, bars and drop-off views, and a paths anchor. Pick one with ?state=.",
+			"The Events, Funnels and Paths tabs over fixture events: populated, empty, loading, a new funnel's suggestions, a failed funnel, a breakdown by a user property, bars and drop-off views, and a paths anchor. Pick one with ?state=.",
 		kind: "lab",
 		session: "none",
 	},
@@ -591,7 +695,7 @@ export const LAB_ENTRIES: ReadonlyArray<LabEntry> = [
 		path: "/lab/error-issue",
 		title: "Error issue",
 		description:
-			"The error issue page over one surging, regressed high-severity TypeError: the occurrence chart and its tooltip, the Get it fixed panel, the stat rail and the rail. As a member or an analyst, who reads it and gets no triage control (?role=member|analyst&tab=overview|occurrences|activity).",
+			"The error issue page over one surging, regressed high-severity TypeError: the occurrence chart and its tooltip, the Get it fixed panel, the stat rail and the rail. The Grouping tab shows every fingerprint rule and source, a pinned fingerprint, a long frame list and similar issues (?grouping=populated|long|empty|loading|error). The stack trace in each source map state (?stack=raw|resolved|partial|missing_map). As a member or an analyst, who reads it and gets no triage control (?role=member|analyst&tab=overview|occurrences|activity|grouping).",
 		kind: "lab",
 		session: "none",
 	},

@@ -11,6 +11,7 @@ import {
 	OrgClickHouseSettingsValidationError,
 } from "./org-clickhouse-settings-errors"
 import { OrgRetentionResponse, OrgRetentionUpsertRequest, OrgStorageResponse } from "./org-retention"
+import { EndpointAccess, handlerChecks } from "./endpoint-access"
 
 export * from "./org-clickhouse-settings-errors"
 
@@ -224,7 +225,7 @@ export class OrgClickHouseSettingsApiGroup extends HttpApiGroup.make("orgClickHo
 		HttpApiEndpoint.get("get", "/", {
 			success: OrgClickHouseSettingsResponse,
 			error: [OrgClickHouseSettingsForbiddenError, OrgClickHouseSettingsPersistenceError],
-		}),
+		}).annotate(EndpointAccess, handlerChecks("warehouse:manage")),
 	)
 	.add(
 		HttpApiEndpoint.put("upsert", "/", {
@@ -251,7 +252,7 @@ export class OrgClickHouseSettingsApiGroup extends HttpApiGroup.make("orgClickHo
 				OrgClickHouseSettingsUpstreamRejectedError,
 				OrgClickHouseSettingsUpstreamUnavailableError,
 			],
-		}),
+		}).annotate(EndpointAccess, handlerChecks("warehouse:manage")),
 	)
 	.add(
 		// Kicks off the background apply Workflow and returns immediately. Heavy
@@ -272,7 +273,7 @@ export class OrgClickHouseSettingsApiGroup extends HttpApiGroup.make("orgClickHo
 		HttpApiEndpoint.get("applySchemaStatus", "/apply-schema/status", {
 			success: OrgClickHouseApplySchemaStatus,
 			error: [OrgClickHouseSettingsForbiddenError, OrgClickHouseSettingsPersistenceError],
-		}),
+		}).annotate(EndpointAccess, handlerChecks("warehouse:manage")),
 	)
 	.add(
 		HttpApiEndpoint.get("collectorConfig", "/collector-config", {
@@ -283,7 +284,7 @@ export class OrgClickHouseSettingsApiGroup extends HttpApiGroup.make("orgClickHo
 				OrgClickHouseSettingsPersistenceError,
 				OrgClickHouseSettingsEncryptionError,
 			],
-		}),
+		}).annotate(EndpointAccess, handlerChecks("warehouse:manage")),
 	)
 	.add(
 		HttpApiEndpoint.delete("delete", "/", {
@@ -315,4 +316,5 @@ export class OrgClickHouseSettingsApiGroup extends HttpApiGroup.make("orgClickHo
 		}),
 	)
 	.prefix("/internal/org-clickhouse-settings")
-	.middleware(SessionAuthorization) {}
+	.middleware(SessionAuthorization)
+	.annotate(EndpointAccess, handlerChecks("warehouse:manage")) {}

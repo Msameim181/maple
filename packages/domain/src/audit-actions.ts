@@ -42,6 +42,8 @@ export const AuditResources = {
 		verbs: ["created", "updated", "deleted"],
 	},
 	ingest_rule: { prefix: PublicIdPrefixes.ingestRule, verbs: ["created", "updated", "deleted"] },
+	/** An uploaded JavaScript source map; its path and release are in `metadata`. */
+	source_map: { prefix: PublicIdPrefixes.sourceMap, verbs: ["uploaded", "deleted"] },
 	/** External data sources; `metadata` says whether a secret changed, never its value. */
 	data_source: {
 		prefix: PublicIdPrefixes.dataSource,
@@ -108,7 +110,7 @@ export const AuditResources = {
 	},
 	oncall_schedule: {
 		prefix: PublicIdPrefixes.oncallSchedule,
-		verbs: ["created", "updated", "deleted"],
+		verbs: ["created", "updated", "deleted", "calendar_feed_created", "calendar_feed_deleted"],
 	},
 	oncall_override: {
 		prefix: PublicIdPrefixes.oncallOverride,
@@ -186,6 +188,8 @@ export const AuditResources = {
 	cost_source_key: { verbs: ["updated", "deleted"] },
 	/** A cost source that reads through a connection the org already has; which one is in `metadata`. */
 	cost_source: { verbs: ["created", "deleted"] },
+	/** Which telemetry service a resource, cloud service or account's cost counts toward. */
+	cost_service_link: { verbs: ["updated", "deleted"] },
 	/**
 	 * Org membership, learned from Clerk's webhook; the web app changes members
 	 * in Clerk directly, so nothing reaches Maple's own API. The member is the
@@ -197,6 +201,11 @@ export const AuditResources = {
 	 * deleted org has no public ID left to resolve.
 	 */
 	organization: { verbs: ["deleted", "region_chosen"] },
+	/**
+	 * A custom role, defined in the Clerk organization's metadata. No prefix: its `role_…` id is
+	 * already public, so it travels in `metadata` with the name.
+	 */
+	role: { verbs: ["created", "updated", "deleted"] },
 	scrape_target: { prefix: PublicIdPrefixes.scrapeTarget, verbs: ["created", "updated", "deleted"] },
 	uptime_monitor: { prefix: PublicIdPrefixes.uptimeMonitor, verbs: ["created", "updated", "deleted"] },
 	slo: { prefix: PublicIdPrefixes.slo, verbs: ["created", "updated", "deleted"] },
@@ -288,6 +297,7 @@ export const AuditResourceLabels = {
 	api_key: "API key",
 	attribute_mapping: "Attribute mapping",
 	ingest_rule: "Ingest rule",
+	source_map: "Source map",
 	data_source: "Data source",
 	dashboard: "Dashboard",
 	chat_integration: "Chat integration",
@@ -309,8 +319,10 @@ export const AuditResourceLabels = {
 	code_review: "Code review",
 	cost_source_key: "Cost source key",
 	cost_source: "Cost source",
+	cost_service_link: "Cost service link",
 	member: "Member",
 	organization: "Organization",
+	role: "Role",
 	scrape_target: "Scrape target",
 	uptime_monitor: "Uptime monitor",
 	slo: "SLO",
@@ -366,6 +378,8 @@ export const AuditActionLabels = {
 	"oncall_schedule.deleted": "Deleted on-call schedule",
 	"oncall_override.created": "Created on-call override",
 	"oncall_override.deleted": "Deleted on-call override",
+	"oncall_schedule.calendar_feed_created": "Created on-call calendar link",
+	"oncall_schedule.calendar_feed_deleted": "Turned off on-call calendar link",
 	"alert_silence.created": "Silenced alerts",
 	"alert_silence.updated": "Updated alert silence",
 	"alert_silence.ended": "Ended alert silence",
@@ -382,6 +396,8 @@ export const AuditActionLabels = {
 	"attribute_mapping.updated": "Updated attribute mapping",
 	"attribute_mapping.deleted": "Deleted attribute mapping",
 	"ingest_rule.created": "Created ingest rule",
+	"source_map.uploaded": "Uploaded source map",
+	"source_map.deleted": "Deleted source map",
 	"ingest_rule.updated": "Updated ingest rule",
 	"ingest_rule.deleted": "Deleted ingest rule",
 	"data_source.created": "Connected data source",
@@ -472,11 +488,16 @@ export const AuditActionLabels = {
 	"cost_source_key.deleted": "Removed cost source key",
 	"cost_source.created": "Added cost source",
 	"cost_source.deleted": "Removed cost source",
+	"cost_service_link.updated": "Linked cost to a service",
+	"cost_service_link.deleted": "Removed a cost service link",
 	"member.added": "Added member",
 	"member.role_changed": "Changed member role",
 	"member.removed": "Removed member",
 	"organization.deleted": "Deleted organization",
 	"organization.region_chosen": "Chose data region",
+	"role.created": "Created role",
+	"role.updated": "Updated role",
+	"role.deleted": "Deleted role",
 	"scrape_target.created": "Created scrape target",
 	"scrape_target.updated": "Updated scrape target",
 	"scrape_target.deleted": "Deleted scrape target",

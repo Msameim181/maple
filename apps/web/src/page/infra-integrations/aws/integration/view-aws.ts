@@ -5,6 +5,7 @@ import { countLabel, formatNumber } from "@maple/ui/lib/format"
 import { cn } from "@maple/ui/lib/utils"
 import { Option, Array as Arr, String as Str } from "effect"
 import { AsyncData } from "foldkit"
+import { sectionHeading } from "../../../kit/section-heading"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { heading } from "@maple/views/ui/heading"
 import { textLink } from "@maple/views/ui/text-link"
@@ -15,7 +16,8 @@ import { errorState } from "@maple/views/ui/error-state"
 import { icon } from "@maple/views/ui/icon"
 import type { IconName } from "@maple/views/ui/icons.generated"
 import { skeletonBlock } from "@maple/views/ui/skeleton"
-import { table, tableBody, tableCell, tableHead, tableHeader, tableRow } from "@maple/views/ui/table"
+import { columnHead, dataTable, NUMERIC_CELL } from "../../../kit/data-table"
+import { stripClass } from "@maple/views/ui/rule"
 import { relativeTime } from "../../../kit/relative-time"
 import {
 	type FeatureControlRow,
@@ -25,6 +27,7 @@ import {
 } from "../../../kit/feature-list"
 import {
 	type AwsModuleInfo,
+	AwsMessage,
 	isMetricsPanelOpen,
 	isSavingMetricsOf,
 	isSelectionSaved,
@@ -46,7 +49,7 @@ import {
 import { Message } from "../../../integrations/message"
 import { manageLock, type Model } from "../../../integrations/model"
 import { dataPicker } from "./view-aws-choose"
-import { CLOUDSHELL_URL, fileBlock, methodSelect, SMALL, setupBody } from "./view-aws-setup"
+import { CLOUDSHELL_URL, fileBlock, methodSelect, SMALL, setupBody, toHub } from "./view-aws-setup"
 import { disconnectConfirm } from "../../../integrations/view-disconnect"
 import { connectedIntegrationCard, integrationStatusCard } from "../../../integrations/view-integration-card"
 import { externalLink } from "../../gcp/integration/view-gcp-configure-parts"
@@ -116,7 +119,7 @@ const editDataPanel = (h: H, model: Model, connection: V2AwsConnection): Html =>
 	return h.form(
 		[
 			h.Class("flex w-full flex-col gap-4 rounded-md border bg-surface-faint p-3"),
-			h.OnSubmit(Message.SubmittedAwsMetrics({ id: connection.id })),
+			h.OnSubmit(toHub(AwsMessage.SubmittedAwsMetrics({ id: connection.id }))),
 		],
 		[
 			...dataPicker(h, model, connection),
@@ -148,7 +151,7 @@ const editDataPanel = (h: H, model: Model, connection: V2AwsConnection): Html =>
 						size: "sm",
 						variant: "outline",
 						isDisabled: isSavingMetricsOf(card.metrics, connection.id),
-						attributes: [h.OnClick(Message.ClickedAwsMetricsCancel())],
+						attributes: [h.OnClick(toHub(AwsMessage.ClickedAwsMetricsCancel()))],
 					},
 					["Cancel"],
 				),
@@ -370,6 +373,18 @@ const deliveryStep = (h: H, model: Model, connection: V2AwsConnection, timeZone:
 
 const INGEST_COLUMNS = ["Namespace", "Region", "Metrics", "Data points", "Resources", "Newest"] as const
 
+const INGEST_COLUMN_HEADS = {
+	Namespace: { label: "Namespace", width: "w-40" },
+	Region: { label: "Region", width: "w-24" },
+	Metrics: { label: "Metrics", width: "w-16", align: "right" },
+	"Data points": { label: "Data points", width: "w-24", align: "right" },
+	Resources: { label: "Resources", width: "min-w-0 flex-1" },
+	Newest: { label: "Newest", width: "w-20" },
+} as const satisfies Record<
+	(typeof INGEST_COLUMNS)[number],
+	{ label: string; width: string; align?: "right" }
+>
+
 /** What the stream stored in the last hour, by namespace and region; regions with nothing are named. */
 const ingestBody = (
 	h: H,
@@ -404,76 +419,75 @@ const ingestBody = (
 						]),
 			],
 		),
-		h.div(
-			[h.Class("w-full overflow-hidden rounded-md border")],
-			[
-				table(h, { size: "sm" }, [
-					tableHeader(
-						h,
-						[
-							tableRow(
-								h,
-								Arr.map(INGEST_COLUMNS, (column) =>
-									tableHead(
-										h,
-										[column],
-										column === "Metrics" || column === "Data points"
-											? "text-right"
-											: undefined,
-										[h.Scope("col")],
-									),
-								),
-							),
-						],
-						{ className: "bg-surface-sunken" },
-					),
-					tableBody(
-						h,
-						Arr.map(ingest.groups, (group) =>
-							tableRow(
-								h,
-								[
-									tableCell(h, [group.namespace], "font-mono"),
-									tableCell(
-										h,
-										[group.region ?? "unknown"],
-										typographyClass({ tone: "muted", mono: true }),
-									),
-									tableCell(h, [formatNumber(group.metrics)], "text-right tabular-nums"),
-									tableCell(
-										h,
-										[formatNumber(group.data_points)],
-										"text-right tabular-nums",
-									),
-									tableCell(
-										h,
-										[
-											typography(h, { numeric: true }, [formatNumber(group.resources)]),
-											typography(h, { tone: "muted" }, [
-												` · ${Arr.join(group.sample_resources, ", ")}${group.resources > group.sample_resources.length ? ", ..." : ""}`,
-											]),
-										],
-										"whitespace-normal [overflow-wrap:anywhere]",
-									),
-									tableCell(
-										h,
-										[
-											relativeTime(h, {
-												value: group.last_point_at,
-												nowMs: model.nowMs,
-												timeZone,
-												variant: "short",
-											}),
-										],
-										"text-muted-foreground",
-									),
-								],
-								"align-top",
-							),
+		dataTable(
+			h,
+			{ ariaLabel: "What Maple receives", className: "w-full", isTable: true },
+			Arr.map(INGEST_COLUMNS, (column) =>
+				columnHead(h, { ...INGEST_COLUMN_HEADS[column], isTable: true }),
+			),
+			Arr.map(ingest.groups, (group) =>
+				hstack(
+					h,
+					{
+						gap: "4",
+						align: "start",
+						className: typographyClass({ size: "xs", className: stripClass("row") }),
+						attributes: [h.Key(`${group.namespace}:${group.region ?? ""}`), h.Role("row")],
+					},
+					[
+						typography(
+							h,
+							{
+								mono: true,
+								truncate: true,
+								className: "w-40 shrink-0",
+								attributes: [h.Role("cell")],
+							},
+							[group.namespace],
 						),
-					),
-				]),
-			],
+						typography(
+							h,
+							{
+								tone: "muted",
+								mono: true,
+								truncate: true,
+								className: "w-24 shrink-0",
+								attributes: [h.Role("cell")],
+							},
+							[group.region ?? "unknown"],
+						),
+						h.span(
+							[h.Class(cn(NUMERIC_CELL, "w-16 shrink-0")), h.Role("cell")],
+							[formatNumber(group.metrics)],
+						),
+						h.span(
+							[h.Class(cn(NUMERIC_CELL, "w-24 shrink-0")), h.Role("cell")],
+							[formatNumber(group.data_points)],
+						),
+						h.span(
+							[h.Class("min-w-0 flex-1 [overflow-wrap:anywhere]"), h.Role("cell")],
+							[
+								typography(h, { numeric: true }, [formatNumber(group.resources)]),
+								typography(h, { tone: "muted" }, [
+									` · ${Arr.join(group.sample_resources, ", ")}${group.resources > group.sample_resources.length ? ", ..." : ""}`,
+								]),
+							],
+						),
+						typography(
+							h,
+							{ tone: "muted", className: "w-20 shrink-0", attributes: [h.Role("cell")] },
+							[
+								relativeTime(h, {
+									value: group.last_point_at,
+									nowMs: model.nowMs,
+									timeZone,
+									variant: "short",
+								}),
+							],
+						),
+					],
+				),
+			),
 		),
 		...Arr.map(silentRegions, (region) =>
 			typography(h, { size: "xs", tone: "warning", as: "p" }, [
@@ -502,7 +516,7 @@ export const ingestPanel = (
 				attributes: [h.AriaLabel("What Maple receives")],
 			},
 			[
-				heading(h, { level: 4, variant: "subsection" }, ["What Maple receives"]),
+				sectionHeading(h, { title: "What Maple receives", as: "h3" }),
 				...AsyncData.match(slot.data, {
 					onIdle: () => [skeletonBlock(h, { height: "16" })],
 					onLoading: () => [skeletonBlock(h, { height: "16" })],
@@ -557,7 +571,9 @@ const setupToggle = (
 	return actionButton(
 		h,
 		label,
-		isOpen ? Message.ClickedAwsSetupClose() : Message.ClickedAwsSetup({ id: connection.id }),
+		isOpen
+			? toHub(AwsMessage.ClickedAwsSetupClose())
+			: toHub(AwsMessage.ClickedAwsSetup({ id: connection.id })),
 		{ isExpanded: isOpen, variant },
 	)
 }
@@ -603,8 +619,8 @@ const metricsFeature = (
 							h,
 							"Edit data",
 							isEditing
-								? Message.ClickedAwsMetricsCancel()
-								: Message.ClickedAwsMetrics({ id: connection.id }),
+								? toHub(AwsMessage.ClickedAwsMetricsCancel())
+								: toHub(AwsMessage.ClickedAwsMetrics({ id: connection.id })),
 							{ isExpanded: isEditing },
 						),
 					],
@@ -644,7 +660,7 @@ const moduleFeature = (
 		spec,
 		isChecked: state !== "off",
 		isDisabled: model.awsCard.moduleSave._tag === "Saving",
-		onToggle: Message.ToggledAwsModule({ id: connection.id, module }),
+		onToggle: toHub(AwsMessage.ToggledAwsModule({ id: connection.id, module })),
 	}
 	switch (state) {
 		case "off":
@@ -744,7 +760,7 @@ const connectionRow = (
 		integration: null,
 		brand: BRAND,
 		title: connection.account_id,
-		titleClassName: typographyClass({ mono: true, numeric: true }),
+		titleClassName: typographyClass({ mono: true }),
 		badge: badge(h, { variant: CONDITION_VARIANT[condition] }, [AWS_CONDITION_LABEL[condition]]),
 		summary: null,
 		body: [
@@ -762,14 +778,14 @@ const connectionRow = (
 			connection.verified_at === null
 				? setupToggle(h, model, connection, "Finish setup", "default")
 				: setupToggle(h, model, connection, "Reconnect"),
-			action("Sync now", Message.ClickedAwsCheck({ id: connection.id }), {
+			action("Sync now", toHub(AwsMessage.ClickedAwsCheck({ id: connection.id })), {
 				isLoading: isChecking,
 			}),
 			// Apart from the routine actions: it ends the connection.
 			h.span(
 				[h.Class("ml-auto")],
 				[
-					action("Disconnect", Message.ClickedAwsDisconnect({ id: connection.id }), {
+					action("Disconnect", toHub(AwsMessage.ClickedAwsDisconnect({ id: connection.id })), {
 						variant: "destructive-outline",
 					}),
 				],
@@ -821,9 +837,11 @@ const removedPanel = (h: H, model: Model, focusId: string | null): ReadonlyArray
 									variant: "ghost",
 									attributes: [
 										h.OnClick(
-											Message.DismissedAwsRemoved({
-												connectionId: stack.connectionId,
-											}),
+											toHub(
+												AwsMessage.DismissedAwsRemoved({
+													connectionId: stack.connectionId,
+												}),
+											),
 										),
 									],
 								},
@@ -849,7 +867,7 @@ export const awsDisconnectDialog = (h: H, model: Model): Html => {
 	const status = Option.getOrNull(AsyncData.getData(model.statuses.aws.data))
 	const accountId = Option.getOrElse(
 		Option.map(
-			Arr.findFirst(status?.connections ?? [], (entry) => entry.id === model.awsCard.disconnectId),
+			Arr.findFirst(status?.connections ?? [], (entry) => entry.id === model.awsCard.disconnect?.id),
 			(connection) => connection.account_id,
 		),
 		() => "",
@@ -858,10 +876,10 @@ export const awsDisconnectDialog = (h: H, model: Model): Html => {
 		provider: "aws",
 		slotId: "aws-disconnect",
 		model: model.awsCard.disconnectDialog,
-		toParentMessage: (message) => Message.GotAwsDisconnectDialogMessage({ message }),
+		toParentMessage: (message) => toHub(AwsMessage.GotAwsDisconnectDialogMessage({ message })),
 		subject: `AWS account ${accountId}`,
-		isPending: model.awsCard.isDisconnecting,
-		onConfirm: Message.ConfirmedAwsDisconnect(),
+		isPending: model.awsCard.disconnect?._tag === "Disconnecting",
+		onConfirm: toHub(AwsMessage.ConfirmedAwsDisconnect()),
 	})
 }
 

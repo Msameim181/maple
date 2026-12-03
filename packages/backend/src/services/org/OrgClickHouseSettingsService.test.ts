@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { OrgClickHouseSettingsEncryptionError } from "@maple/domain/http"
 // BOUNDARY-FILE: Test doubles preserve opaque values so the consuming boundary can be exercised.
 import { afterEach, describe, expect, it, layer } from "@effect/vitest"
@@ -511,10 +512,10 @@ describe("resolveRuntimeConfig caching", () => {
 		return Effect.gen(function* () {
 			const service = yield* OrgClickHouseSettingsService
 			yield* Effect.promise(() => seedRow(testDb, orgId, "https://byo.example"))
-			const byAdmin = getError(yield* service.delete(orgId, [asRole("org:admin")]).pipe(Effect.exit))
+			const byAdmin = getError(yield* service.delete(orgId, Policy.grantsOf([asRole("org:admin")]), [asRole("org:admin")]).pipe(Effect.exit))
 			expect(byAdmin).toBeInstanceOf(OrgClickHouseSettingsForbiddenError)
 			expect(expectSome(yield* service.resolveRuntimeConfig(orgId)).url).toBe("https://byo.example")
-			yield* service.delete(orgId, [asRole("root")])
+			yield* service.delete(orgId, Policy.grantsOf([asRole("root")]), [asRole("root")])
 			expect(Option.isNone(yield* service.resolveRuntimeConfig(orgId))).toBe(true)
 		}).pipe(Effect.provide(layer))
 	})
@@ -559,12 +560,12 @@ describe("resolveRuntimeConfig caching", () => {
 	it.effect("the settings page still reports a settings database outage as its own error", () => {
 		const testDb = createTestDb(cacheTrackedDbs)
 		const orgId = asOrgId("org_ch_settings_db_down")
-		const admin = [asRole("org:admin")]
+		const admin = Policy.grantsOf([asRole("org:admin")])
 		return Effect.gen(function* () {
 			const service = yield* OrgClickHouseSettingsService
 			yield* Effect.promise(() => executeSql(testDb, "DROP TABLE org_clickhouse_settings CASCADE"))
 			const get = getError(yield* service.get(orgId, admin).pipe(Effect.exit))
-			const remove = getError(yield* service.delete(orgId, admin).pipe(Effect.exit))
+			const remove = getError(yield* service.delete(orgId, admin, [asRole("org:admin")]).pipe(Effect.exit))
 			expect(get).toBeInstanceOf(OrgClickHouseSettingsPersistenceError)
 			expect(remove).toBeInstanceOf(OrgClickHouseSettingsPersistenceError)
 		}).pipe(Effect.provide(buildLayer(testDb)))
@@ -660,7 +661,7 @@ describe("resolveRuntimeConfig caching", () => {
 			const before = yield* service.resolveRuntimeConfig(asOrgId(orgId))
 			expect(Option.isSome(before)).toBe(true)
 
-			yield* service.delete(asOrgId(orgId), [asRole("org:admin")])
+			yield* service.delete(asOrgId(orgId), Policy.grantsOf([asRole("org:admin")]), [asRole("org:admin")])
 
 			const after = yield* service.resolveRuntimeConfig(asOrgId(orgId))
 			// Would still be a stale `Some` if the write had not busted the cache.
@@ -726,7 +727,7 @@ describe("resolveRuntimeConfig caching", () => {
 			yield* Effect.promise(() => seedRow(testDb, orgId, "https://a.example"))
 			expect(Option.isSome(yield* service.resolveRuntimeConfig(asOrgId(orgId)))).toBe(true)
 
-			yield* service.delete(asOrgId(orgId), [asRole("org:admin")])
+			yield* service.delete(asOrgId(orgId), Policy.grantsOf([asRole("org:admin")]), [asRole("org:admin")])
 
 			// Drop the memo the write just cleared anyway, so this resolve can only
 			// be answered by the shared tier or Postgres. If the write had evicted
@@ -1173,7 +1174,7 @@ describe("resolveRuntimeConfig caching", () => {
 			const service = yield* OrgClickHouseSettingsService
 			yield* Effect.promise(() => seedRow(testDb, orgId, "https://user:secret@clickhouse.example.test"))
 			const exit = yield* service
-				.collectorConfig(asOrgId(orgId), [asRole("org:admin")])
+				.collectorConfig(asOrgId(orgId), Policy.grantsOf([asRole("org:admin")]))
 				.pipe(Effect.exit)
 			expect(getError(exit)).toBeInstanceOf(OrgClickHouseSettingsValidationError)
 		}).pipe(Effect.provide(buildLayer(testDb)))
@@ -1191,7 +1192,10 @@ describe("resolveRuntimeConfig caching", () => {
 					'we"ird\\user"\\',
 				]),
 			)
-			const config = yield* service.collectorConfig(asOrgId(orgId), [asRole("org:admin")])
+			const config = yield* service.collectorConfig(
+				asOrgId(orgId),
+				Policy.grantsOf([asRole("org:admin")]),
+			)
 			expect(config.yaml).toContain('    username: "we\\"ird\\\\user\\"\\\\"')
 		}).pipe(Effect.provide(buildLayer(testDb)))
 	})
@@ -1210,7 +1214,7 @@ describe("resolveRuntimeConfig caching", () => {
 				),
 			)
 			const exit = yield* service
-				.collectorConfig(asOrgId(orgId), [asRole("org:admin")])
+				.collectorConfig(asOrgId(orgId), Policy.grantsOf([asRole("org:admin")]))
 				.pipe(Effect.exit)
 			expect(getError(exit)).toBeInstanceOf(OrgClickHouseSettingsEncryptionError)
 		}).pipe(Effect.provide(buildLayer(testDb)))
@@ -1229,6 +1233,7 @@ describe("resolveRuntimeConfig caching", () => {
 					.upsert(
 						orgId,
 						userId,
+						Policy.grantsOf([asRole("org:admin")]),
 						[asRole("org:admin")],
 						new OrgClickHouseSettingsUpsertRequest(
 							password === undefined ? endpoint : { ...endpoint, password },
@@ -1254,7 +1259,7 @@ describe("applySchema claim lifecycle", () => {
 	const asOrgId = Schema.decodeUnknownSync(OrgId)
 	const asRole = Schema.decodeUnknownSync(RoleName)
 	const asUserIdApply = Schema.decodeUnknownSync(UserId)
-	const ADMIN = [asRole("org:admin")]
+	const ADMIN = Policy.grantsOf([asRole("org:admin")])
 
 	const applyConfigLive = ConfigProvider.layer(
 		ConfigProvider.fromUnknown({

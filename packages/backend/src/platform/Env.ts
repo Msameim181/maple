@@ -1,16 +1,12 @@
-import {
-	chatConnectorConfig,
-	chatConnectorOutboundConfig,
-	type ChatConnectorConfig,
-	type ConnectorConfig,
-} from "@maple/chat-platform"
+import type { ChatConnectorConfig, ConnectorConfig } from "@maple/chat-platform"
+import { chatConnectorConfig, chatConnectorOutboundConfig } from "@maple/chat-platform/config"
 import { optionalRedacted, optionalString, stringWithDefault } from "@maple/infra/config-helpers"
 import { Config, Context, Effect, Layer, Option, Redacted, Result, Schema, String as Str } from "effect"
 import { type MapleRegion, parseMapleRegion } from "@maple/domain/organization-regions"
 import { type SecretKeyring, secretKeyringFrom } from "./SecretBox"
 import { DEFAULT_AUTUMN_API_URL } from "@maple/backend/services/billing/autumn-api"
 import { ingestKeyLookupHmacKeyFrom } from "./credential-tokens"
-import { rootPasswordProblem } from "@maple/auth"
+import { rootPasswordProblem } from "@maple/auth/root-password"
 
 /** Fatal misconfiguration discovered at startup: fails the layer build, so the worker refuses to boot. */
 class EnvValidationError extends Schema.TaggedError<EnvValidationError>()(
@@ -434,7 +430,7 @@ const envConfig = Config.all({
 		Config.map(
 			Option.flatMap((raw) => {
 				const days = Math.floor(Number(raw))
-				return raw.trim() !== "" && days >= 1 ? Option.some(days) : Option.none()
+				return Str.trim(raw) !== "" && days >= 1 ? Option.some(days) : Option.none()
 			}),
 		),
 	),
@@ -442,7 +438,7 @@ const envConfig = Config.all({
 		Config.map(
 			Option.flatMap((raw) => {
 				const bytes = Math.floor(Number(raw))
-				return raw.trim() !== "" && Number.isSafeInteger(bytes) && bytes >= 1 ? Option.some(bytes) : Option.none()
+				return Str.trim(raw) !== "" && Number.isSafeInteger(bytes) && bytes >= 1 ? Option.some(bytes) : Option.none()
 			}),
 		),
 	),
@@ -450,7 +446,7 @@ const envConfig = Config.all({
 		Config.map(
 			Option.flatMap((raw) => {
 				const percent = Number(raw)
-				return raw.trim() !== "" && percent > 0 && percent < 100 ? Option.some(percent) : Option.none()
+				return Str.trim(raw) !== "" && percent > 0 && percent < 100 ? Option.some(percent) : Option.none()
 			}),
 		),
 	),

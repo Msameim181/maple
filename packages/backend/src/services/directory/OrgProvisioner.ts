@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto"
+import * as Policy from "@maple/domain/policy"
 import * as PG from "@maple-dev/effect-orm/postgres"
 import { DirectoryOrgs, OrgClickHouseSchemaApplyRuns } from "@maple/db/tables"
 import {
@@ -10,7 +11,7 @@ import {
 	RoleName,
 	type UserId,
 } from "@maple/domain/http"
-import { Context, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect"
+import { Array as Arr, Context, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Database } from "@maple/backend/platform/DatabaseLive"
 import { makeDbExecute } from "@maple/backend/platform/db-execute"
@@ -27,6 +28,8 @@ const notConfigured = () =>
 			"Self-hosted ClickHouse is not configured (MAPLE_SELFHOST_CLICKHOUSE_URL, MAPLE_SELFHOST_CLICKHOUSE_ADMIN_USER)",
 	})
 
+
+const decodeRow = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 export interface ClickHouseAdminApi {
 	/** Runs one statement as the ClickHouse admin; no database is selected. */
 	readonly exec: (sql: string) => Effect.Effect<void, DirectoryPersistenceError>
@@ -91,14 +94,14 @@ export class ClickHouseAdmin extends Context.Service<ClickHouseAdmin, ClickHouse
 
 			const query = Effect.fn("ClickHouseAdmin.query")(function* (sql: string) {
 				const text = yield* send(`${sql} FORMAT JSONEachRow`)
-				return yield* Effect.try({
-					try: () =>
-						text
-							.split("\n")
-							.filter((line) => line.length > 0)
-							.map((line) => JSON.parse(line) as Record<string, unknown>),
-					catch: () => new DirectoryPersistenceError({ message: "ClickHouse returned unreadable rows" }),
-				})
+				return yield* Effect.forEach(
+					Arr.filter(Str.split("\n")(text), (line) => line.length > 0),
+					(line) => decodeRow(line),
+				).pipe(
+					Effect.mapError(
+						() => new DirectoryPersistenceError({ message: "ClickHouse returned unreadable rows" }),
+					),
+				)
 			})
 
 			return { exec, query } satisfies ClickHouseAdminApi
@@ -112,6 +115,7 @@ export class ClickHouseAdmin extends Context.Service<ClickHouseAdmin, ClickHouse
 export const orgDatabaseName = (orgId: OrgId): string => `org_${Str.replaceAll("-", "_")(orgId)}`
 
 const ROOT_ROLES = [Schema.decodeSync(RoleName)("root")]
+const ROOT_GRANTS = Policy.grantsOf(ROOT_ROLES)
 
 export interface OrgProvisionerApi {
 	/** Database, user and grant, then the org's BYO ClickHouse settings and schema. Idempotent. */
@@ -161,6 +165,7 @@ export class OrgProvisioner extends Context.Service<OrgProvisioner, OrgProvision
 					.upsert(
 						orgId,
 						actor,
+						ROOT_GRANTS,
 						ROOT_ROLES,
 						new OrgClickHouseSettingsUpsertRequest({
 							url: env.MAPLE_SELFHOST_CLICKHOUSE_URL.value,
@@ -170,16 +175,16 @@ export class OrgProvisioner extends Context.Service<OrgProvisioner, OrgProvision
 						}),
 					)
 					.pipe(Effect.mapError(persistence))
-				yield* byo.applySchema(orgId, actor, ROOT_ROLES).pipe(Effect.mapError(persistence))
+				yield* byo.applySchema(orgId, actor, ROOT_GRANTS).pipe(Effect.mapError(persistence))
 			})
 
 			const purge = Effect.fn("OrgProvisioner.purge")(function* (orgId: OrgId) {
 				yield* Effect.annotateCurrentSpan("orgId", orgId)
 				const name = yield* nameFor(orgId)
 				// Through the service rather than the purge below: it also drops the cached runtime config.
-				yield* byo.delete(orgId, ROOT_ROLES).pipe(Effect.mapError(persistence))
+				yield* byo.delete(orgId, ROOT_GRANTS, ROOT_ROLES).pipe(Effect.mapError(persistence))
 				// The org-scoped Postgres purge (directory members and invitations included).
-				yield* organizations.delete(orgId, ROOT_ROLES).pipe(Effect.mapError(persistence))
+				yield* organizations.delete(orgId, ROOT_GRANTS).pipe(Effect.mapError(persistence))
 				yield* admin.exec(`DROP DATABASE IF EXISTS \`${name}\``)
 				yield* admin.exec(`DROP USER IF EXISTS \`${name}\``)
 				// The org purge keeps schema-apply history; a re-created id must not inherit a stale run.

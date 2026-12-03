@@ -18,14 +18,16 @@ import { skeletonList } from "@maple/views/ui/skeleton"
 import { statusDot } from "@maple/views/ui/status-dot"
 import { table, tableBody, tableCell, tableHead, tableHeader, tableRow } from "@maple/views/ui/table"
 import { relativeTime } from "../kit/relative-time"
-import { Message } from "./message"
+import type { Message } from "./message"
 import type { Model } from "./model"
-import { hostnameOf } from "./prometheus"
+import { hostnameOf, PrometheusMessage } from "./prometheus"
+import { toHub } from "./view-prometheus-form"
 import { AUTH_TYPE_LABELS, type ScheduledStatus, toneBadge } from "./view-prometheus"
 import { typography, typographyClass } from "@maple/views/ui/typography"
 import { hstack, hstackClass } from "@maple/views/ui/stack"
 import { timestamp } from "@maple/views/ui/timestamp"
 import { tooltipTrigger } from "@maple/views/ui/tooltip-host"
+import { gatedControl } from "../kit/session-grants"
 
 type H = HtmlBuilder<Message>
 
@@ -95,7 +97,7 @@ const checksRows = (
 	nowMs: number,
 ): Html =>
 	checks.length === 0
-		? emptyMessage(h, { className: "rounded-md border bg-surface-well px-3 py-6" }, [
+		? emptyMessage(h, { bordered: true, fill: "well", size: "xs", className: "px-3 py-6" }, [
 				"The first scrape runs shortly after you save. Use Test to check the endpoint now.",
 			])
 		: panel(h, { tone: "background" }, [
@@ -210,47 +212,68 @@ export const targetDetails = (h: H, model: Model, target: V2ScrapeTarget, timeZo
 					),
 					badge(h, { variant: toneBadge(status.tone) }, [status.label]),
 				]),
+				// Every write here, a test probe included, needs `scrape_targets:manage`.
 				hstack(h, { gap: "2", wrap: true }, [
-					button(
-						h,
-						{
-							variant: "outline",
-							size: "sm",
-							isLoading: card.probing.includes(target.id),
-							attributes: [h.OnClick(Message.ClickedProbe({ id: target.id }))],
-						},
-						[icon(h, "BoltIcon"), "Test"],
+					gatedControl(h, model, "scrape_targets:manage", (isLocked) =>
+						button(
+							h,
+							{
+								variant: "outline",
+								size: "sm",
+								isDisabled: isLocked,
+								isLoading: card.probing.includes(target.id),
+								attributes: [
+									h.OnClick(toHub(PrometheusMessage.ClickedProbe({ id: target.id }))),
+								],
+							},
+							[icon(h, "BoltIcon"), "Test"],
+						),
 					),
-					button(
-						h,
-						{
-							variant: "outline",
-							size: "sm",
-							isDisabled: isManaged,
-							attributes: [h.OnClick(Message.ClickedEditTarget({ id: target.id }))],
-						},
-						[icon(h, "PencilIcon"), "Edit"],
+					gatedControl(h, model, "scrape_targets:manage", (isLocked) =>
+						button(
+							h,
+							{
+								variant: "outline",
+								size: "sm",
+								isDisabled: isManaged || isLocked,
+								attributes: [
+									h.OnClick(toHub(PrometheusMessage.ClickedEditTarget({ id: target.id }))),
+								],
+							},
+							[icon(h, "PencilIcon"), "Edit"],
+						),
 					),
-					button(
-						h,
-						{
-							variant: "ghost",
-							size: "sm",
-							isDisabled: card.toggling.includes(target.id),
-							attributes: [h.OnClick(Message.ClickedToggleTarget({ id: target.id }))],
-						},
-						[target.enabled ? "Disable" : "Enable"],
+					gatedControl(h, model, "scrape_targets:manage", (isLocked) =>
+						button(
+							h,
+							{
+								variant: "ghost",
+								size: "sm",
+								isDisabled: card.toggling.includes(target.id) || isLocked,
+								attributes: [
+									h.OnClick(
+										toHub(PrometheusMessage.ClickedToggleTarget({ id: target.id })),
+									),
+								],
+							},
+							[target.enabled ? "Disable" : "Enable"],
+						),
 					),
-					button(
-						h,
-						{
-							variant: "ghost",
-							size: "sm",
-							className: "text-destructive",
-							isDisabled: isManaged,
-							attributes: [h.OnClick(Message.ClickedDeleteTarget({ id: target.id }))],
-						},
-						[icon(h, "TrashIcon"), "Delete scrape target"],
+					gatedControl(h, model, "scrape_targets:manage", (isLocked) =>
+						button(
+							h,
+							{
+								variant: "destructive-ghost",
+								size: "sm",
+								isDisabled: isManaged || isLocked,
+								attributes: [
+									h.OnClick(
+										toHub(PrometheusMessage.ClickedDeleteTarget({ id: target.id })),
+									),
+								],
+							},
+							[icon(h, "TrashIcon"), "Delete scrape target"],
+						),
 					),
 				]),
 			],

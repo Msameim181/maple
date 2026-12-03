@@ -5,6 +5,7 @@ import { AuthorizationV2 } from "./auth"
 import { wireExample, Timestamp } from "./envelopes"
 import { V2InsufficientPermissions } from "./errors"
 import { publicErrors } from "./public-error"
+import { EndpointAccess, handlerChecks, requires } from "../endpoint-access"
 
 const ingestKeysExample = {
 	object: "ingest_keys",
@@ -76,27 +77,31 @@ export class V2IngestKeysApiGroup extends HttpApiGroup.make("ingestKeys")
 		HttpApiEndpoint.get("retrieve", "/", {
 			success: V2IngestKeys,
 			error: [V2InsufficientPermissions.schema, ...ingestKeyErrors],
-		}).annotateMerge(
-			OpenApi.annotations({
-				identifier: "getIngestKeys",
-				summary: "Retrieve ingest keys",
-				description:
-					"Returns your organization's ingest keys, creating them on first access. Requires an org-admin role and the `ingest_keys:read` scope.",
-			}),
-		),
+		})
+			.annotate(EndpointAccess, handlerChecks("ingest_keys:view"))
+			.annotateMerge(
+				OpenApi.annotations({
+					identifier: "getIngestKeys",
+					summary: "Retrieve ingest keys",
+					description:
+						"Returns your organization's ingest keys, creating them on first access. Requires an org-admin role and the `ingest_keys:read` scope.",
+				}),
+			),
 	)
 	.add(
 		HttpApiEndpoint.get("retrievePublic", "/public", {
 			success: V2PublicIngestKey,
 			error: [V2InsufficientPermissions.schema, ...ingestKeyErrors],
-		}).annotateMerge(
-			OpenApi.annotations({
-				identifier: "getPublicIngestKey",
-				summary: "Retrieve the public ingest key",
-				description:
-					"Returns your organization's public ingest key, creating the keys on first access. Any member may call it. Requires the `ingest_keys:read` scope.",
-			}),
-		),
+		})
+			.annotate(EndpointAccess, requires("ingest_keys:view_public"))
+			.annotateMerge(
+				OpenApi.annotations({
+					identifier: "getPublicIngestKey",
+					summary: "Retrieve the public ingest key",
+					description:
+						"Returns your organization's public ingest key, creating the keys on first access. Any member may call it. Requires the `ingest_keys:read` scope.",
+				}),
+			),
 	)
 	.add(
 		HttpApiEndpoint.post("rollPublic", "/public/roll", {
@@ -132,4 +137,5 @@ export class V2IngestKeysApiGroup extends HttpApiGroup.make("ingestKeys")
 			description:
 				"Telemetry ingest credentials for your organization: a public key for client-side senders and a private key for server-side senders. Retrieve them or roll either key. Any member may read the public key; reading both keys takes an engineer or admin, and rolling one takes an admin.",
 		}),
-	) {}
+	)
+	.annotate(EndpointAccess, handlerChecks("ingest_keys:roll")) {}

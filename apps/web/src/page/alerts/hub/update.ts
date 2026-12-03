@@ -28,6 +28,7 @@ import * as SilenceDialog from "../silence-dialog/dialog"
 import { isCancelledSilence } from "../shared/silences"
 import { type PageContext, PageOutMessage, type PageReturn } from "../../contract"
 import { alertsHref, createHref, incidentHref, ruleHref } from "../../kit/alert-links"
+import { reuseUnchangedRows } from "../../kit/stable-slice"
 import { CHAIN_IN_USE_CODE, CHAIN_LIST_LIMIT, chainHref } from "../shared/escalation-chains"
 import {
 	editScheduleHref,
@@ -1112,12 +1113,34 @@ const statusToggled = (model: Model, bucket: RuleBucket): Return => ({
 export const update = (model: Model, message: Message, context: PageContext): Return =>
 	Message.match<Return>(message, {
 		ReadClock: ({ nowMs }) => clockRead(model, context, nowMs),
+		// A resend can carry fresh copies of unchanged rows (the live collection rebuilds them):
+		// unchanged rows keep their objects, so derivations and row views keyed on them are reused.
 		UpdatedRules: ({ orgId, rows }) =>
-			orgId === context.orgId ? { model: { ...model, rules: rows } } : { model },
+			orgId === context.orgId
+				? { model: { ...model, rules: reuseUnchangedRows(model.rules, rows, (row) => row.id) } }
+				: { model },
 		UpdatedRuleStates: ({ orgId, rows }) =>
-			orgId === context.orgId ? { model: { ...model, states: rows } } : { model },
+			orgId === context.orgId
+				? {
+						model: {
+							...model,
+							states: reuseUnchangedRows(
+								model.states,
+								rows,
+								(row) => `${row.rule_id}\u0000${row.group_key}`,
+							),
+						},
+					}
+				: { model },
 		UpdatedIncidents: ({ orgId, rows }) =>
-			orgId === context.orgId ? { model: { ...model, incidents: rows } } : { model },
+			orgId === context.orgId
+				? {
+						model: {
+							...model,
+							incidents: reuseUnchangedRows(model.incidents, rows, (row) => row.id),
+						},
+					}
+				: { model },
 		FailedLoadAlerts: ({ orgId }) =>
 			orgId === context.orgId && (model.rules === null || model.incidents === null)
 				? { model: { ...model, isLoadFailed: true } }
@@ -1246,7 +1269,9 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 		},
 		ClickedConfirmDeleteDestination: () => confirmDelete(model),
 		GotDeleteDialogMessage: ({ message: child }) =>
-			model.confirmDeleteId !== null && model.deletingDestinationIds.includes(model.confirmDeleteId)
+			model.confirmDeleteId !== null &&
+			model.deletingDestinationIds.includes(model.confirmDeleteId) &&
+			Dialog.isDismissal(child)
 				? { model }
 				: updateDeleteDialog(model, Dialog.update(model.deleteDialog, child)),
 		FailedLoadProviderLogo: ({ type }) =>
@@ -1306,7 +1331,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 		ClickedConfirmDeleteChain: () => confirmDeleteChain(model),
 		CompletedDeleteChain: ({ chainId, result }) => deletedChain(model, context, chainId, result),
 		GotDeleteChainDialogMessage: ({ message: child }) =>
-			model.deletingChainId !== null
+			model.deletingChainId !== null && Dialog.isDismissal(child)
 				? { model }
 				: updateDeleteChainDialog(model, Dialog.update(model.deleteChainDialog, child)),
 		CompletedFetchSchedules: ({ key, readAtMs, result }) => ({
@@ -1324,7 +1349,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 		CompletedDeleteSchedule: ({ scheduleId, result }) =>
 			deletedSchedule(model, context, scheduleId, result),
 		GotDeleteScheduleDialogMessage: ({ message: child }) =>
-			model.deletingScheduleId !== null
+			model.deletingScheduleId !== null && Dialog.isDismissal(child)
 				? { model }
 				: updateDeleteScheduleDialog(model, Dialog.update(model.deleteScheduleDialog, child)),
 		ClickedRetrySlos: () => {
@@ -1417,7 +1442,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 		ClickedConfirmDeleteWindow: () => confirmDeleteWindow(model),
 		CompletedDeleteWindow: ({ result }) => deletedWindow(model, context, result),
 		GotDeleteWindowDialogMessage: ({ message: child }) =>
-			model.deletingWindowId !== null
+			model.deletingWindowId !== null && Dialog.isDismissal(child)
 				? { model }
 				: updateDeleteWindowDialog(model, Dialog.update(model.deleteWindowDialog, child)),
 		ClickedClearWindowFilter: () => ({
@@ -1426,7 +1451,7 @@ export const update = (model: Model, message: Message, context: PageContext): Re
 		}),
 		ClickedConfirmDeleteMonitor: () => confirmDeleteMonitor(model),
 		GotDeleteMonitorDialogMessage: ({ message: child }) =>
-			model.deletingMonitorId !== null
+			model.deletingMonitorId !== null && Dialog.isDismissal(child)
 				? { model }
 				: updateDeleteMonitorDialog(model, Dialog.update(model.deleteMonitorDialog, child)),
 		CompletedDeleteMonitor: ({ result }) => {

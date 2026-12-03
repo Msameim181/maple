@@ -145,8 +145,8 @@ const servicesItem: NavItem = {
 	],
 }
 
-/** Explore's signals; Product analytics joins them for an org in the productAnalytics rollout. */
-const exploreItem = (productAnalytics: boolean): NavItem => ({
+/** Explore's signals and the product analytics page. */
+const exploreItem: NavItem = {
 	title: "Explore",
 	href: "/traces",
 	icon: "LayersIcon",
@@ -155,20 +155,11 @@ const exploreItem = (productAnalytics: boolean): NavItem => ({
 		{ title: "Logs", href: "/logs", icon: "FileIcon" },
 		{ title: "Metrics", href: "/metrics", icon: "ChartLineIcon" },
 		{ title: "Replays", href: "/replays", icon: "PlayRotateClockwiseIcon" },
-		...(productAnalytics
-			? [
-					{
-						title: "Product analytics",
-						href: "/product-analytics",
-						icon: "ChartBarTrendUpIcon",
-						badge: "New",
-					} as const,
-				]
-			: []),
+		{ title: "Product analytics", href: "/product-analytics", icon: "ChartBarTrendUpIcon", badge: "New" },
 		{ title: "Agent sessions", href: "/agent-sessions", icon: "SquareSparkleIcon" },
 		{ title: "MCP servers", href: "/mcp-servers", icon: "PlugIcon" },
 	],
-})
+}
 
 const alertsItem: NavItem = {
 	title: "Alerts",
@@ -243,15 +234,15 @@ const analystIncidentsItem: NavItem = {
 /**
  * Who the sidebar is drawn for. An analyst follows the product without operating it, so they get
  * the pages that answer "is it working and how is it doing", not the ones for digging or setup.
+ * A role limited to namespaces gets the telemetry pages its reads are kept to them on.
  */
-export const NavAudience = Schema.Literals(["operator", "analyst"])
+export const NavAudience = Schema.Literals(["operator", "analyst", "scoped"])
 export type NavAudience = typeof NavAudience.Type
 
 /** The org rollout flags that gate a nav row each. */
 export type NavFlags = Readonly<{
 	/** Cloud security findings live in the Security hub, so they show its row too. */
 	cloudSecurity: boolean
-	productAnalytics: boolean
 	securityAudit: boolean
 }>
 
@@ -279,6 +270,31 @@ const analystNavGroups = (): ReadonlyArray<NavGroup> => [
 	},
 ]
 
+// The pages a role limited to namespaces can read (`scopedRoleRedirect` sends the rest to Services).
+// Not Metrics: the metric list reads a catalog that carries no namespace yet.
+const scopedNavGroups = (): ReadonlyArray<NavGroup> => [
+	{
+		id: "monitor",
+		label: "Monitor",
+		items: [{ title: "Services", href: "/services", icon: "ServerIcon" }],
+	},
+	{
+		id: "analyze",
+		label: "Analyze",
+		items: [
+			{
+				title: "Explore",
+				href: "/traces",
+				icon: "LayersIcon",
+				subItems: [
+					{ title: "Traces", href: "/traces", icon: "PulseIcon" },
+					{ title: "Logs", href: "/logs", icon: "FileIcon" },
+				],
+			},
+		],
+	},
+]
+
 const operatorNavGroups = (flags: NavFlags): ReadonlyArray<NavGroup> => [
 	{ id: "overview", items: [{ title: "Overview", href: "/", icon: "HouseIcon" }] },
 	{
@@ -290,7 +306,7 @@ const operatorNavGroups = (flags: NavFlags): ReadonlyArray<NavGroup> => [
 		id: "analyze",
 		label: "Analyze",
 		items: [
-			exploreItem(flags.productAnalytics),
+			exploreItem,
 			{ title: "Web analytics", href: "/analytics", icon: "ChartBarHorizontalIcon" },
 			{ title: "Users", href: "/users", icon: "UsersIcon" },
 			{ title: "Dashboards", href: "/dashboards", icon: "GridSquareCirclePlusIcon" },
@@ -323,11 +339,16 @@ const operatorNavGroups = (flags: NavFlags): ReadonlyArray<NavGroup> => [
 ]
 
 /**
- * `navGroups(flags, audience)`; `productAnalytics`, `releases` and `securityAudit` (or
- * `cloudSecurity`) gate a row each, and an analyst gets {@link analystNavGroups}.
+ * `navGroups(flags, audience)`; `releases` and `securityAudit` (or
+ * `cloudSecurity`) gate a row each, an analyst gets {@link analystNavGroups} and a role limited to
+ * namespaces {@link scopedNavGroups}.
  */
 export const navGroups = (flags: NavFlags, audience: NavAudience = "operator"): ReadonlyArray<NavGroup> =>
-	audience === "analyst" ? analystNavGroups() : operatorNavGroups(flags)
+	audience === "operator"
+		? operatorNavGroups(flags)
+		: audience === "analyst"
+			? analystNavGroups()
+			: scopedNavGroups()
 
 /** Segment-aware prefix match: `/services` must not claim `/service-map`. */
 export const isPathActive = (currentPath: string, href: string): boolean =>

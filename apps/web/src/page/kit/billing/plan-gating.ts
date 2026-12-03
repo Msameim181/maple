@@ -1,4 +1,11 @@
-import { isActivePlanSubscription, isPlanSubscription } from "@maple/domain/billing"
+import {
+	type AiCardGate,
+	aiCardGateOf,
+	hasPlanHistory,
+	isActivePlanSubscription,
+	isPlanSubscription,
+	TRIAL_PLAN_ID,
+} from "@maple/domain/billing"
 import type { BillingBalance, BillingCustomer, BillingSubscription, CatalogPlan } from "@maple/domain/http"
 import { Array as Arr, Option, String as Str } from "effect"
 
@@ -8,8 +15,8 @@ type Subscription = BillingSubscription
 
 type Balance = BillingBalance
 
-// A plan from the live `listPlans` catalog — the source of truth for which plans
-// are currently offered and for per-feature overage rates. `getOrCreateCustomer`
+// A plan from the live `listPlans` catalog, the source of truth for which plans
+// are offered and their overage rates. `getOrCreateCustomer`
 // does NOT expand `subscription.plan`, so neither legacy detection nor overage
 // rates can rely on it; both read the catalog instead.
 export type { CatalogPlan }
@@ -48,6 +55,7 @@ export function isLegacyPlan(
 	plans: ReadonlyArray<CatalogPlan> | null | undefined,
 ): boolean {
 	if (isLegacyFreePlan(sub)) return true
+	if (sub.planId === TRIAL_PLAN_ID) return false
 	if (sub.plan?.archived === true) return true
 	if (!plans || plans.length === 0) return false
 	return Option.match(
@@ -75,16 +83,24 @@ export function hasSelectedPlan(customer: Customer | null | undefined): boolean 
 	return getActivePlan(customer) !== null
 }
 
+/** Holds something bought with a card: an active subscription (an add-on counts) but the trial. */
+export function hasPaidPlan(customer: Customer | null | undefined): boolean {
+	return (
+		isUsableCustomer(customer) &&
+		Arr.some(
+			customer.subscriptions,
+			(sub) =>
+				sub.status === "active" &&
+				sub.planId !== TRIAL_PLAN_ID &&
+				(sub.addOn === true || isPlanSubscription(sub)),
+		)
+	)
+}
+
 /**
- * The plan this org used to hold and no longer does — cancelled, expired, or
- * otherwise lapsed. Non-null only when there is no active plan, so a returning
- * customer is distinguishable from a brand-new org whose customer carries no
- * plan history at all. That distinction is the whole point: without it the
- * `__root` gate bounces a lapsed subscriber into the new-user onboarding wizard.
- *
- * Autumn keeps lapsed subscription rows on the customer, so this reads history
- * straight off the payload. When several have lapsed, the one that ended last
- * wins — it's the plan the customer actually remembers being on.
+ * The lapsed subscription row, when Autumn kept one: the plan's name for the "ended" banner.
+ * When several lapsed, the one that ended last wins. Null for an ended no-card trial, whose row
+ * Autumn deletes; `hasLapsedPlan` is the gate, not this.
  */
 export function getLapsedPlan(customer: Customer | null | undefined): Subscription | null {
 	if (!isUsableCustomer(customer)) return null
@@ -104,8 +120,17 @@ export function getLapsedPlan(customer: Customer | null | undefined): Subscripti
 	return lapsed
 }
 
+/**
+ * Held a plan or started a trial, and holds no plan now. This separates a returning customer from
+ * a brand-new org: without it the `__root` gate bounces a lapsed one into new-user onboarding.
+ * `trialsUsed` counts because Autumn deletes an ended no-card trial's row.
+ */
 export function hasLapsedPlan(customer: Customer | null | undefined): boolean {
-	return getLapsedPlan(customer) !== null
+	return (
+		isUsableCustomer(customer) &&
+		getActivePlan(customer) === null &&
+		hasPlanHistory(customer.subscriptions, customer.trialsUsed)
+	)
 }
 
 /**
@@ -185,6 +210,77 @@ export function getTrialStatus(customer: Customer | null | undefined): TrialStat
 		planId: sub.planId,
 		planStatus: sub.status,
 	}
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Days the trial has left, ending the day it ends on: 1 on its last day, 0 once over. */
+const daysLeft = (endsAt: number, nowMs: number): number =>
+	endsAt > nowMs ? Math.ceil((endsAt - nowMs) / DAY_MS) : 0
+
+export interface NoCardTrial {
+	endsAt: number
+	daysRemaining: number
+}
+
+/** The org's running no-card trial: its active plan is the trial plan (no card, hard caps). */
+export function getNoCardTrial(customer: Customer | null | undefined, nowMs: number): NoCardTrial | null {
+	const sub = getActivePlan(customer)
+	if (sub === null || sub.planId !== TRIAL_PLAN_ID || sub.trialEndsAt == null) return null
+	return { endsAt: sub.trialEndsAt, daysRemaining: daysLeft(sub.trialEndsAt, nowMs) }
+}
+
+/**
+ * The no-card trial ended without a card: the plan the org lapsed from is the trial. With no
+ * lapsed row left, it is when the trial is the only one Autumn recorded.
+ */
+export function hasEndedNoCardTrial(customer: Customer | null | undefined): boolean {
+	if (!isUsableCustomer(customer) || !hasLapsedPlan(customer)) return false
+	const lapsed = getLapsedPlan(customer)
+	if (lapsed !== null) return lapsed.planId === TRIAL_PLAN_ID
+	const trialsUsed = customer.trialsUsed ?? []
+	return (
+		Arr.isReadonlyArrayNonEmpty(trialsUsed) &&
+		Arr.every(trialsUsed, (trial) => trial.planId === TRIAL_PLAN_ID)
+	)
+}
+
+/**
+ * Why Maple AI waits on billing, as the AI credit check refuses it: a card while the no-card trial
+ * runs, a plan once none is active. Null before billing answers (the server still checks). The
+ * server's own-key exemption needs a configured key, which the customer does not show, so the
+ * add-on alone exempts nothing here either.
+ */
+export function getAiCardGate(customer: Customer | null | undefined): AiCardGate | null {
+	return customer == null ? null : Option.getOrNull(aiCardGateOf(customer.subscriptions))
+}
+
+/** The trial's last days, when the banner asks for a card. */
+const TRIAL_ENDING_DAYS = 3
+
+/**
+ * What the trial banner says, most urgent first: a signal at its cap (its ingest is refused), the
+ * trial's last days, then a signal past 80% of its cap. `null` when there is nothing to ask for.
+ */
+export type TrialNotice =
+	| Readonly<{ _tag: "Capped"; featureIds: ReadonlyArray<string>; trial: NoCardTrial }>
+	| Readonly<{ _tag: "Ending"; trial: NoCardTrial }>
+	| Readonly<{ _tag: "Approaching"; featureIds: ReadonlyArray<string>; trial: NoCardTrial }>
+
+export function getTrialNotice(customer: Customer | null | undefined, nowMs: number): TrialNotice | null {
+	const trial = getNoCardTrial(customer, nowMs)
+	if (trial === null) return null
+	const quotas = getFeatureQuotas(customer)
+	const atLevel = (level: QuotaLevel) =>
+		Arr.map(
+			Arr.filter(quotas, (quota) => quota.level === level),
+			(quota) => quota.featureId,
+		)
+	const capped = atLevel("over")
+	if (capped.length > 0) return { _tag: "Capped", featureIds: capped, trial }
+	if (trial.daysRemaining <= TRIAL_ENDING_DAYS) return { _tag: "Ending", trial }
+	const approaching = atLevel("approaching")
+	return approaching.length > 0 ? { _tag: "Approaching", featureIds: approaching, trial } : null
 }
 
 export function hasBringYourOwnCloudAddOn(customer: Customer | null | undefined): boolean {

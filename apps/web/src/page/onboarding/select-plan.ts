@@ -1,6 +1,6 @@
 import type { BillingCustomer } from "@maple/domain/http"
 import { hasLapsedPlan } from "../kit/billing/plan-gating"
-import { TRIAL_DURATION_DAYS } from "../kit/billing/plans"
+import { TRIAL_DURATION_DAYS, TRIAL_SIGNAL_GB } from "@maple/domain/billing"
 import { Schema } from "effect"
 import { Command, type Update } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
@@ -66,10 +66,11 @@ const planHeading = (h: H, isReactivating: boolean): Html =>
 					badge(
 						h,
 						{
+							variant: "live-outline",
 							pill: true,
-							size: "lg",
-							className:
-								"mb-6 gap-2 border-primary-a3 bg-primary-a1 px-3 text-2xs tracking-caption text-primary uppercase sm:text-2xs",
+							size: "dense",
+							caps: true,
+							className: "mb-6 h-6.5 gap-2 px-3 sm:h-5.5",
 						},
 						[
 							icon(h, "RocketIcon", { size: 14, className: "size-3.5" }),
@@ -90,7 +91,7 @@ const planHeading = (h: H, isReactivating: boolean): Html =>
 			[
 				isReactivating
 					? "Your data is still here. Choose a plan to start ingesting again. Cancel anytime."
-					: `Try Maple free for ${TRIAL_DURATION_DAYS} days. You won't be charged until the trial ends. Cancel anytime.`,
+					: `Try Maple free for ${TRIAL_DURATION_DAYS} days, no credit card needed. ${TRIAL_SIGNAL_GB} GB each of logs, traces and metrics included.`,
 			],
 		),
 	])
@@ -144,6 +145,8 @@ export const view = (h: H, model: Model, customer: BillingCustomer | undefined):
 								slotId: "pricing-cards",
 								model: model.pricing,
 								view: PricingCardsView.view,
+								// An org that never held a plan gets the no-card trial here too.
+								viewInputs: { offer: hasLapsedPlan(customer) ? "Subscribe" : "Trial" },
 								toParentMessage: toPricing,
 							}),
 						],

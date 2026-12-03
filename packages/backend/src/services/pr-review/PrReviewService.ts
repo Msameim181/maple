@@ -47,6 +47,7 @@ import {
 	confidencePrReview,
 	type PrReviewAutoApproval,
 	prReviewAutoApproval,
+	prReviewDiffMayApprove,
 	prReviewDiffSignals,
 	isPrReviewDefectHistory,
 	prReviewConfidenceTone,
@@ -1285,6 +1286,26 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 			const update = (orgId: OrgId, reviewId: PrReviewId, values: PG.UpdateSetOf<typeof PrReviews>) =>
 				updateWhere(orgId, reviewId, undefined, values)
 
+			/** A write for one completed attempt; a no-op once the row was reclaimed for a new one. */
+			const updateAttempt = (
+				orgId: OrgId,
+				reviewId: PrReviewId,
+				commentAttempt: number,
+				values: PG.UpdateSetOf<typeof PrReviews>,
+			) =>
+				dbExecute((db) =>
+					db.run(
+						PG.update(PrReviews)
+							.set(values)
+							.where(($) => [
+								$.orgId.eq(orgId),
+								$.id.eq(reviewId),
+								$.status.eq("completed"),
+								$.commentAttempt.eq(commentAttempt),
+							]),
+					),
+				)
+
 			const toTracked = (row: PrReviewFindingRow): TrackedFinding => ({
 				id: row.id,
 				handle: row.handle,
@@ -1707,6 +1728,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 			 * Put a status notice on the review's own comment and its check run, so the
 			 * review shows as running in CI. Best effort, each on its own: a review that cannot say
 			 * it started still runs, and its finished result replaces both anyway.
+			 * `attempt`: the comment to write, when the caller holds one; else the row's current one.
 			 */
 			const postReviewStatus = (
 				orgId: OrgId,
@@ -1714,13 +1736,16 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 				repo: VcsRepo,
 				number: number,
 				notice: PrReviewStatusNotice,
+				attempt?: number,
 			) =>
 				Effect.gen(function* () {
 					const target = yield* upstreamFor(orgId, repo)
 					if (Option.isNone(target)) return
 					const { provider, installation, ref } = target.value
-					const attempt = yield* commentAttemptOf(orgId, reviewId)
-					const marker = prReviewCommentMarker(reviewId, attempt)
+					const marker = prReviewCommentMarker(
+						reviewId,
+						attempt ?? (yield* commentAttemptOf(orgId, reviewId)),
+					)
 					const warn = (what: string) =>
 						Effect.catchCause((cause: Cause.Cause<unknown>) =>
 							Effect.logWarning(`[PrReview] could not post the review status ${what}`).pipe(
@@ -1987,6 +2012,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 				headSha: GitCommitSha,
 				baseSha: GitCommitSha | undefined,
 				nowMs: number,
+				config: PrReviewRepositoryConfig,
 			) {
 				const history = yield* loadReviewHistory(orgId, repo.id, number)
 				const previousSha = Option.getOrUndefined(
@@ -2022,17 +2048,60 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 				const replies = latestReplies([...open, ...dismissed], synced.threads)
 				// A defect fixed since the last whole-diff pass, or one still open that this push may
 				// fix: this pass re-reads every file, so the fix is checked in the pass that sees it.
-				const recheck =
+				const defectRecheck =
 					uncheckedFixes(history, tracked) > 0 || Arr.some(open, isPrReviewDefectHistory)
+				// Only a pass over every file may approve, so a repository that approves reads the whole
+				// diff again whenever the pull request's history and Maple's own read of the diff still
+				// allow an approval. A warning ever dismissed or held back refuses for good.
+				const isIssue = (finding: { readonly severity: PrReviewSeverity }) =>
+					finding.severity !== "info"
+				const approvalRecheck =
+					!defectRecheck &&
+					config.autoApprove === true &&
+					Option.isSome(upstream) &&
+					!Arr.some(dismissed, isIssue) &&
+					(yield* loadHeldBack(orgId, repo.id, number)).length === 0 &&
+					(yield* upstream.value.provider
+						.fetchPullRequestFiles(upstream.value.installation, upstream.value.ref, number)
+						.pipe(
+							Effect.map(
+								({ files, truncated }) =>
+									// A file under an ignored path refuses whatever the pass says.
+									!Arr.some(files, (file) => pathIgnored(file.path, config.ignorePaths)) &&
+									prReviewDiffMayApprove(
+										prReviewDiffSignals({
+											files,
+											truncated,
+											isIgnored: () => false,
+										}),
+									),
+							),
+							// Unknown reads as no: the push is reviewed as it would be without approval.
+							Effect.timeout("15 seconds"),
+							Effect.catchCause(() =>
+								Effect.annotateCurrentSpan(
+									"maple.pr_review.recheck_listing_failed",
+									true,
+								).pipe(Effect.as(false)),
+							),
+						))
 				yield* Effect.annotateCurrentSpan({
 					"maple.pr_review.carried_open": open.length,
 					"maple.pr_review.changed_since": changes?.paths?.length ?? -1,
 					"maple.pr_review.history_rewritten": changes?.rewritten ?? false,
-					"maple.pr_review.recheck": recheck,
+					"maple.pr_review.recheck": defectRecheck || approvalRecheck,
+					"maple.pr_review.recheck_for_approval": approvalRecheck,
 					"maple.pr_review.carried_dismissed": dismissed.length,
 					"maple.pr_review.carried_replies": replies.size,
 				})
-				return renderFollowUp({ previousSha, changes, open, recheck, replies, dismissed })
+				return renderFollowUp({
+					previousSha,
+					changes,
+					open,
+					recheck: defectRecheck ? "defect" : approvalRecheck ? "approval" : undefined,
+					replies,
+					dismissed,
+				})
 			})
 
 			/** A review of the same pull request still running, whose head this delivery replaces. */
@@ -2199,6 +2268,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 					headSha,
 					job.baseSha,
 					nowMs,
+					config,
 				).pipe(
 					Effect.catchCause((cause) =>
 						Effect.logWarning(
@@ -3244,23 +3314,36 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 				})
 				// From an active state only. A review superseded while its completion call was in
 				// flight stays `skipped`, and its stale findings never reach the pull request.
-				const stored = yield* updateWhere(orgId, reviewId, ACTIVE_STATUSES, {
-					status: "completed",
-					reportJson: report,
-					heldBack: heldBackHere,
-					score,
-					model: request.model ?? null,
-					inputTokens: request.inputTokens ?? null,
-					outputTokens: request.outputTokens ?? null,
-					finishedAt: nowMs,
-					updatedAt: nowMs,
-					...(Option.isNone(repository)
-						? { publishError: "repository is no longer connected" }
-						: Option.isNone(installation)
-							? { publishError: "installation is no longer connected" }
-							: undefined),
-				})
-				if (!stored) {
+				const storedRows = yield* dbExecute((db) =>
+					db.run(
+						PG.update(PrReviews)
+							.set({
+								status: "completed",
+								reportJson: report,
+								heldBack: heldBackHere,
+								score,
+								model: request.model ?? null,
+								inputTokens: request.inputTokens ?? null,
+								outputTokens: request.outputTokens ?? null,
+								finishedAt: nowMs,
+								updatedAt: nowMs,
+								...(Option.isNone(repository)
+									? { publishError: "repository is no longer connected" }
+									: Option.isNone(installation)
+										? { publishError: "installation is no longer connected" }
+										: undefined),
+							})
+							.where(($) => [
+								$.orgId.eq(orgId),
+								$.id.eq(reviewId),
+								$.status.in_(...ACTIVE_STATUSES),
+							])
+							.returning("commentAttempt"),
+					),
+				)
+				// The attempt this submission completed; later writes are guarded on it.
+				const attempt = storedRows[0]?.commentAttempt
+				if (attempt === undefined) {
 					yield* Effect.annotateCurrentSpan({
 						"maple.pr_review.published": false,
 						"maple.pr_review.stale_submission": review.status,
@@ -3385,7 +3468,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 				const ref = { externalRepoId: repo.externalRepoId, owner: repo.owner, name: repo.name }
 				const provider = yield* providers.resolve(repo.provider).pipe(Effect.result)
 				if (Result.isFailure(provider)) {
-					yield* update(orgId, reviewId, {
+					yield* updateAttempt(orgId, reviewId, attempt, {
 						publishError: Str.slice(0, 500)(provider.failure.message),
 						updatedAt: nowMs,
 					})
@@ -3394,11 +3477,19 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 				// An early end gets the retry notice, not a half review that reads as finished. The partial
 				// report stays stored for the review page.
 				if (request.partial === true) {
-					yield* postReviewStatus(orgId, reviewId, repo, review.number, {
-						kind: "failed",
-						headSha: review.headSha,
-						reason: request.partialReason ?? "ended_early",
-					})
+					// Its own comment: a repeat that reclaimed the row already wrote a newer one.
+					yield* postReviewStatus(
+						orgId,
+						reviewId,
+						repo,
+						review.number,
+						{
+							kind: "failed",
+							headSha: review.headSha,
+							reason: request.partialReason ?? "ended_early",
+						},
+						attempt,
+					)
 					// A review of the same head asked for again may end early after an approval; what it
 					// saw is unknown, so the approval goes.
 					if (config.autoApprove === true) {
@@ -3422,7 +3513,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 					}
 					const publicationInput = {
 						reviewId,
-						commentAttempt: yield* commentAttemptOf(orgId, reviewId),
+						commentAttempt: attempt,
 						repositoryUrl: repo.htmlUrl,
 						isPrivate: repo.isPrivate,
 						number: review.number,
@@ -3452,7 +3543,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 							"[PrReview] could not publish the review to the provider",
 						).pipe(Effect.annotateLogs({ orgId, reviewId, error: published.failure.message }))
 						yield* Effect.annotateCurrentSpan({ "maple.pr_review.published": false })
-						yield* update(orgId, reviewId, {
+						yield* updateAttempt(orgId, reviewId, attempt, {
 							publishError: Str.slice(0, 500)(published.failure.message),
 							updatedAt: nowMs,
 						})
@@ -3462,7 +3553,7 @@ export class PrReviewService extends Context.Service<PrReviewService, PrReviewSe
 						}
 					} else {
 						yield* Effect.annotateCurrentSpan({ "maple.pr_review.published": true })
-						yield* update(orgId, reviewId, {
+						yield* updateAttempt(orgId, reviewId, attempt, {
 							checkRunUrl: published.success.checkRunUrl,
 							commentUrl: published.success.commentUrl,
 							reviewUrl: published.success.reviewUrl,

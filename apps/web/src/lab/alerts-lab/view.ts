@@ -5,12 +5,17 @@ import { Submodel } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { alertsEmptyState } from "../../page/alerts/hub/view-empty"
 import { inboxTab } from "../../page/alerts/hub/view-inbox"
-import { DESTINATION_ROW_GRID, destinationRow, HEALTH_WINDOW } from "../../page/alerts/hub/view-routing"
+import {
+	DESTINATION_LIST_CONTAINER,
+	DESTINATION_ROW_GRID,
+	destinationRow,
+	HEALTH_WINDOW,
+} from "../../page/alerts/hub/view-routing"
 import { rulesTab } from "../../page/alerts/hub/view-rules"
 import { Message as HubMessageUnion, type Message as HubMessage } from "../../page/alerts/hub/message"
 import type { AlertIncidentId } from "@maple/domain/http"
 import type { Model as HubModel } from "../../page/alerts/hub/model"
-import { underlineTabClass, underlineTabStrip } from "../../page/kit/underline-tabs"
+import { underlineTabClass, underlineTabLabel, underlineTabStrip } from "../../page/kit/underline-tabs"
 import { button } from "@maple/views/ui/button"
 import { icon } from "@maple/views/ui/icon"
 import type { Model } from "./model"
@@ -83,14 +88,14 @@ const alertsFrame = <M>(
 							return h.span(
 								[h.Class(underlineTabClass(entry.value === tab))],
 								[
-									entry.label,
+									underlineTabLabel(h, entry.label),
 									...(count > 0
 										? [
 												h.span(
 													[
 														h.Class(
 															cn(
-																"font-mono text-xs tabular-nums",
+																"text-xs font-normal tabular-nums",
 																entry.value === "inbox"
 																	? "text-severity-error"
 																	: "text-muted-foreground",
@@ -180,10 +185,10 @@ export const hubSections = Submodel.defineView<HubModel, HubMessage, HubInputs>(
 					"routing",
 					fixture.overview,
 					h.div(
-						[h.Class("overflow-x-auto rounded-md border")],
+						[h.Class(cn("overflow-hidden rounded-md border", DESTINATION_LIST_CONTAINER))],
 						[
 							h.div(
-								[h.Class("min-w-[760px]")],
+								[],
 								[
 									h.div(
 										[
@@ -196,10 +201,23 @@ export const hubSections = Submodel.defineView<HubModel, HubMessage, HubInputs>(
 										],
 										[
 											h.span([], ["Destination"]),
-											h.span([], ["Type"]),
-											h.span([], ["Last ", String(HEALTH_WINDOW), " attempts"]),
-											h.span([h.Class("text-right")], ["Last delivered"]),
-											h.span([], []),
+											h.span(
+												[h.Class("hidden @min-[760px]/destinations:block")],
+												["Type"],
+											),
+											h.span(
+												[h.Class("hidden @min-[760px]/destinations:block")],
+												["Last ", String(HEALTH_WINDOW), " attempts"],
+											),
+											h.span(
+												[
+													h.Class(
+														"hidden text-right @min-[760px]/destinations:block",
+													),
+												],
+												["Last delivered"],
+											),
+											h.span([h.Class("hidden @min-[760px]/destinations:block")], []),
 										],
 									),
 									h.ul(

@@ -31,6 +31,9 @@ import { typography } from "@maple/views/ui/typography"
 import { COST_GROUP_BYS } from "../../route/search"
 import type { PageViewInputs } from "../contract"
 import { dashboardPage } from "../kit/dashboard-page"
+import { docsUrl } from "../kit/docs"
+import { docsLink } from "../kit/signal-empty-state"
+import { docsLink as kitDocsLink } from "@maple/views/ui/docs-link"
 import { pageTime } from "../kit/page-time"
 import { DAY_RANGE_PRESET_VALUES } from "../kit/time-controls"
 import { activeFilters, DIMENSIONS, groupByOf, hasSynced, keyLabel, perDimension } from "./derive"
@@ -48,6 +51,8 @@ import { filtersRail } from "./view-filters"
 import { figuresRow } from "./view-figures"
 import { sourcesSection } from "./view-sources"
 import { breakdownTable } from "./view-table"
+import { linksPanel } from "./view-links"
+import * as LinkDialogView from "./link-dialog-view"
 import { betaNotice } from "./kit/beta-notice"
 
 const DAY_SECONDS = 24 * 60 * 60
@@ -83,25 +88,26 @@ const onRamp = (
 					emptyMedia(h, { variant: "icon" }, [icon(h, "CircleDollarIcon")]),
 					emptyTitle(h, ["No cost source yet"]),
 					emptyDescription(h, [
-						"Add a source and Maple reads what it bills each day: an AWS account by service, region and account, an OpenRouter account by model, a GitHub organization by product and repository, a Vercel team by product and project, a Cloudflare account by product, a PlanetScale organization by database and branch, an Anthropic or OpenAI organization by model and workspace or project, a Morph organization by member, a Google Cloud billing account by project, service and resource.",
+						"Connect a cloud or AI provider and see what it bills each day, next to your telemetry.",
 					]),
-					// A member's save would be refused: say who can, and offer no form.
+					// A save would be refused: say which permission it needs, and offer no form.
 					...(!options.cannotManage
 						? []
-						: [
-								emptyDescription(
-									h,
-									["Only organization admins and engineers can add a cost source."],
-									"mt-3",
-								),
-							]),
+						: [emptyDescription(h, [denialReason("integrations:manage")], "mt-3")]),
 				],
 				"max-w-md",
 			),
-			// Shown once the grants are read: enabled for who may add one, else locked with who can.
-			...(options.canManage || options.cannotManage
-				? [emptyContent(h, [emptyActions(h, [addSourceButton(h, options)])], "max-w-md")]
-				: []),
+			emptyContent(
+				h,
+				[
+					emptyActions(h, [
+						// Shown once the grants are read: enabled for who may add one, else locked with who can.
+						...(options.canManage || options.cannotManage ? [addSourceButton(h, options)] : []),
+						docsLink(h, "cost"),
+					]),
+				],
+				"max-w-md",
+			),
 		],
 		emptyFrameClass("dashed"),
 	)
@@ -202,6 +208,11 @@ const firstSync = (h: H, sources: ReadonlyArray<CostSourceSummary>): Html => {
 				],
 				"max-w-md",
 			),
+			emptyContent(
+				h,
+				[kitDocsLink(h, docsUrl("cost", "how-fresh-the-numbers-are"), "How syncing works")],
+				"max-w-md",
+			),
 		],
 		emptyFrameClass("dashed", "md:py-12"),
 	)
@@ -258,7 +269,13 @@ const sharedFailure = (model: Model): LoadFailure | undefined => {
 const content = (h: H, model: Model): ReadonlyArray<Html> => {
 	const failure = sharedFailure(model)
 	return failure === undefined
-		? [figuresRow(h, model), toolbar(h, model), dailyChart(h, model), breakdownTable(h, model)]
+		? [
+				figuresRow(h, model),
+				toolbar(h, model),
+				dailyChart(h, model),
+				breakdownTable(h, model),
+				...linksPanel(h, model),
+			]
 		: [
 				toolbar(h, model),
 				errorState(h, { failure, title: "Couldn't load cost", onRetry: Message.ClickedRetry() }),
@@ -331,7 +348,7 @@ const budgetSearch = (model: Model) => perDimension((dimension) => model.search[
 /**
  * The header's right side. Once a source exists, Add source sits here too: the Sources panel is
  * below the chart and table, out of sight. With none, the on-ramp in the body offers it. Set
- * budget is for who manages alerts, once there is cost to budget.
+ * budget is for who manages budgets, once there is cost to budget.
  */
 const headerActions = (h: H, model: Model): Html | undefined => {
 	const time = timeActions(h, model)
@@ -342,7 +359,7 @@ const headerActions = (h: H, model: Model): Html | undefined => {
 					gatedLinkButton(
 						h,
 						{ grants: model.grants },
-						"alerts:manage",
+						"slos:manage",
 						{ variant: "outline", size: "sm", href: budgetFormHref(budgetSearch(model)) },
 						[
 							icon(h, "GaugeIcon", { attributes: [h.DataAttribute("icon", "inline-start")] }),
@@ -385,6 +402,8 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 				h,
 				{
 					title: "Cloud cost",
+					description:
+						"Spend from the cloud and AI accounts you connected, by provider and service.",
 					// The rail filters the window's reads: it shows once there is cost to read.
 					filters: showsData(model) ? filtersRail(h, model) : undefined,
 					actions: headerActions(h, model),
@@ -398,6 +417,13 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 					]),
 					addSourceDialog(h, model, sourcesOf(model)),
 					removeSourceDialog(h, model),
+					h.submodel({
+						slotId: "cost-link-dialog",
+						model: model.linkDialog,
+						view: LinkDialogView.view,
+						toParentMessage: (message) => Message.GotLinkDialogMessage({ message }),
+						viewInputs: { slotId: "cost-link-dialog-popup" },
+					}),
 				],
 			),
 		],

@@ -22,7 +22,9 @@ Use the endpoint of your organization's [region](/docs/reference/regions). The e
 
 ## Connecting a client
 
-Any MCP client that speaks Streamable HTTP can connect. **Settings → MCP** in the dashboard shows the endpoint for your region and ready-made configuration for common clients. There are two ways to authenticate. Both are described in more detail on [Authentication](/docs/reference/authentication).
+Any MCP client that speaks Streamable HTTP can connect. **Settings → MCP** in the dashboard shows the endpoint for your region and ready-made configuration for common clients.
+
+There are two ways to authenticate. Both are described in more detail on [Authentication](/docs/reference/authentication).
 
 **API key.** Create a key under **Settings → MCP** or **Settings → Keys** and pass it as a Bearer token:
 
@@ -40,7 +42,7 @@ Any MCP client that speaks Streamable HTTP can connect. **Settings → MCP** in 
 
 For Claude Code: `claude mcp add --transport http maple https://api.maple.dev/mcp --header "Authorization: Bearer maple_ak_…"`.
 
-**OAuth.** Clients that support the MCP authorization flow need no key. The server publishes its protected-resource metadata at `https://api.maple.dev/.well-known/oauth-protected-resource/mcp` and its authorization server metadata at `https://api.maple.dev/.well-known/oauth-authorization-server`. Dynamic client registration and PKCE (`S256`) are supported, so the client needs only the endpoint URL. It opens a browser sign-in on first use.
+**OAuth.** Clients that support the MCP authorization flow need no key. The server publishes its protected-resource metadata at `https://api.maple.dev/.well-known/oauth-protected-resource/mcp` and its authorization server metadata at `https://api.maple.dev/.well-known/oauth-authorization-server`. Dynamic client registration and PKCE (`S256`) are supported, so the client needs only the endpoint URL. The client opens a browser sign-in on first use.
 
 Requests are scoped to the organization the key belongs to, or the one chosen at sign-in. A user in several organizations picks one during the OAuth consent step.
 
@@ -48,7 +50,7 @@ Requests are scoped to the organization the key belongs to, or the one chosen at
 
 The server exposes the tools below. Read-only tools are marked **read**; the rest change data in your organization. `tools/list` returns the current set with full parameter schemas.
 
-A `manage_…` tool holds one resource's writes: it takes an `action` (such as `create`, `update` or `delete`) and that action's parameters. The names these replaced, such as `create_slo`, still run.
+A `manage_…` tool holds one resource's writes: it takes an `action` (such as `create`, `update` or `delete`) and that action's parameters. The tool names that the `manage_…` tools replaced, such as `create_slo`, still run.
 
 Tools that take an alert rule, alert destination, dashboard or error issue ID accept either its UUID or its [REST API](/docs/reference/api) ID (`alrt_…`, `dest_…`, `dash_…`, `iss_…`). `list_alert_destinations`, `list_dashboards`, `get_dashboard` and `create_dashboard` return both. The REST API also accepts the UUID in place of its prefixed ID.
 
@@ -64,6 +66,7 @@ Tools that take an alert rule, alert destination, dashboard or error issue ID ac
 | `compare_periods`            | read   | Error rate, throughput and P95 across two periods, overall and per service, with regressions flagged  |
 | `explore_attributes`         | read   | Attribute keys and their values for filtering; `source=services` lists environments and commit SHAs   |
 | `list_metrics`               | read   | Custom metrics with type, unit, monotonicity and data volume                                          |
+| `get_metric_exemplars`       | read   | The traces behind a metric's highest values (exemplars), to jump from a spike to `inspect_trace`      |
 | `describe_warehouse_tables`  | read   | Tables and columns available to raw SQL, with sorting keys and notes on units and casing              |
 | `service_deployments`        | read   | Versions (commit SHAs) each service ran, with traffic, error rate and P95 per version                 |
 | `route_usage`                | read   | HTTP endpoints per service with request count, error rate, P95 and first and last seen, up to 90 days |
@@ -82,6 +85,7 @@ Tools that take an alert rule, alert destination, dashboard or error issue ID ac
 | `compare_log_patterns` | read   | Log templates that are new, gone, or whose share doubled or halved between two windows, such as before and after a deploy                     |
 | `compare_operations`   | read   | A service's operations that are new, gone, or whose share, error rate or p95 changed between two windows, such as before and after a deploy   |
 | `query_data`           | read   | Aggregate traces, logs, metrics or product events into a time series or top-N breakdown                                                       |
+| `query_promql`         | read   | Run a PromQL query over your metrics, over a window or at one instant. Returns up to 20 series; see the [Prometheus API](/docs/reference/prometheus) |
 | `run_sql`              | read   | Run one read-only ClickHouse `SELECT`. The model sees the first 100 rows and the full row count; see the [SQL reference](/docs/reference/sql) |
 
 ### Errors
@@ -99,6 +103,9 @@ Tools that take an alert rule, alert destination, dashboard or error issue ID ac
 | `transition_error_issue`           | write  | Move an issue to another workflow state                                                             |
 | `transition_error_issues`          | write  | Move up to 200 issues to one workflow state, with a note on each                                    |
 | `merge_error_issues`               | write  | Fold up to 50 duplicate issues into one; each merged issue is archived pointing at the kept one     |
+| `explain_error_grouping`           | read   | Why an issue's fingerprints are one issue: the rule, message and frames behind each                 |
+| `list_similar_error_issues`        | read   | Open issues of the same service and type with a similar message: merge candidates                   |
+| `detach_error_fingerprint`         | write  | Split a fingerprint the grouping key joined back out; it opens its own issue next time              |
 | `set_issue_severity`               | write  | Set or clear an issue's triage severity                                                             |
 | `comment_on_error_issue`           | write  | Add a comment or agent note to an issue's timeline                                                  |
 | `propose_fix`                      | write  | Record a proposed fix and move the issue to `in_review`                                             |
@@ -117,6 +124,7 @@ Tools that take an alert rule, alert destination, dashboard or error issue ID ac
 | `manage_alert_destination`   | write  | Run a destination's test, rename, turn off or delete it, or add an email destination                                                         |
 | `list_alert_incidents`       | read   | Triggered alert incidents, open and resolved, with the last observed value                                                                   |
 | `acknowledge_alert_incident` | write  | Acknowledge an open incident, which pauses its reminders, or clear the acknowledgement                                                       |
+| `resolve_alert_incident`     | write  | Resolve an open incident by hand; its rule opens nothing for that group until it has been healthy once                                       |
 | `get_incident_timeline`      | read   | Trigger, notification and resolution times for one rule's incidents, or all rules'                                                           |
 | `list_alert_checks`          | read   | A rule's recent evaluations with observed value, threshold and sample count                                                                  |
 | `preview_alert_rule`         | read   | Replay a saved or draft rule over past data: each window's verdict and skip reason                                                           |
@@ -171,15 +179,18 @@ The write tools here need the org admin or engineer role.
 
 ### Session replays and product events
 
-| Tool                     | Access | What it does                                                                                |
-| ------------------------ | ------ | ------------------------------------------------------------------------------------------- |
-| `search_sessions`        | read   | Find browser session replays by user, client, errors, duration or what happened in them     |
-| `get_session_transcript` | read   | A session replay as a text transcript of navigation, clicks, console, network and errors    |
-| `get_session_traces`     | read   | The backend traces a browser session produced                                               |
-| `list_product_events`    | read   | Product event names with how often each fired and how many sessions and people it reached   |
-| `query_funnel`           | read   | Conversion funnel over product events, with step counts, conversion and drop-off            |
-| `list_users`             | read   | The end users your apps identified, with sessions, requests, errors and their busiest route |
-| `inspect_user`           | read   | One end user: sessions, MCP sessions, the issues they hit and their failed requests         |
+| Tool                     | Access | What it does                                                                                   |
+| ------------------------ | ------ | ---------------------------------------------------------------------------------------------- |
+| `search_sessions`        | read   | Find browser session replays by user, client, errors, duration or what happened in them        |
+| `get_session_transcript` | read   | A session replay as a text transcript of navigation, clicks, console, network and errors       |
+| `get_session_traces`     | read   | The backend traces a browser session produced                                                  |
+| `list_product_events`    | read   | Product event names with how often each fired and how many sessions and people it reached      |
+| `query_cohort`           | read   | Who did one thing and did not do another: how many, out of how many, and who                   |
+| `query_funnel`           | read   | Conversion funnel over product events, per person or per account, with conversion and drop-off |
+| `query_paths`            | read   | What people do in the steps after, or before, one event or page                                |
+| `query_retention`        | read   | Retention cohorts: who first did one thing, and how many came back each day, week or month     |
+| `list_users`             | read   | The end users your apps identified, with sessions, requests, errors and their busiest route    |
+| `inspect_user`           | read   | One end user: sessions, their latest events, MCP sessions, issues and failed requests          |
 
 ### Agent sessions
 
@@ -190,6 +201,10 @@ The write tools here need the org admin or engineer role.
 | `get_agent_session_transcript` | read   | One agent session step by step: prompts, replies, tool calls and results, sub-agents |
 | `get_agent_tools_overview`     | read   | Calls, failures and latency per agent tool, compared with the previous window        |
 | `get_agent_tool_error`         | read   | One agent tool failure group with affected sessions and sample calls                 |
+| `list_evaluations`             | read   | LLM evaluators that scored your agent traffic, with score count, pass rate and mean score |
+| `get_evaluation_scores`        | read   | One evaluator's scores, failing first, with the graded trace and its agent session   |
+
+`list_evaluations` and `get_evaluation_scores` read LLM evaluations, which are in early access. Contact support to turn them on; until then they report that evaluations are not enabled.
 
 ### Setup
 
@@ -202,6 +217,10 @@ The write tools here need the org admin or engineer role.
 | `manage_ingest_source`                | write  | Pause, resume, rename, limit or delete an ingest source                                                |
 | `ingest_freshness`                    | read   | Newest received timestamp per signal, with its lag                                                     |
 | `ingest_usage`                        | read   | Spans, log records and metric data points ingested per service, with org totals                        |
+| `get_ingest_setup`                    | write  | The ingest endpoint for your region, the public ingest key and the setup guide link. Creates the ingest keys on first use and never returns the private key |
+| `onboarding_status_update`            | write  | Report setup progress to the onboarding run started from Maple's connect step, so the dashboard shows each stage live |
+
+`get_ingest_setup` and `onboarding_status_update` need the **Connect devices and clients** permission.
 
 ### Ingest rules
 
@@ -244,7 +263,7 @@ The write tools here need the org admin or engineer role.
 | `sync_vercel`          | write  | Sync Vercel now: projects, deployments and the state of Maple's drains                |
 | `manage_scrape_target` | write  | Start, pause, change or stop scraping a Prometheus endpoint that needs no credentials |
 
-These are admin-only. Connecting a provider, and adding a scrape credential, stay in the dashboard, under **Sources** or **Settings → Integrations**.
+These tools are admin-only. Connecting a provider, and adding a scrape credential, stay in the dashboard, under **Sources** or **Settings → Integrations**.
 
 ### Search Console
 

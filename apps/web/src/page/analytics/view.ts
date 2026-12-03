@@ -7,7 +7,8 @@ import { AsyncData, Submodel } from "foldkit"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { ResolveThemeColors } from "@maple/views/charts/theme-colors"
 import { AppRoute, hrefOf } from "../../route"
-import { button, linkButton } from "@maple/views/ui/button"
+import { linkButton } from "@maple/views/ui/button"
+import { textLink } from "@maple/views/ui/text-link"
 import { badge } from "@maple/views/ui/display"
 import { icon } from "@maple/views/ui/icon"
 import { statusDot } from "@maple/views/ui/status-dot"
@@ -16,7 +17,7 @@ import { pageTime } from "../kit/page-time"
 import { dashboardPage } from "../kit/dashboard-page"
 import { signalEmptyState } from "../kit/signal-empty-state"
 import { presenceOf } from "@maple/views/data/signal-presence"
-import { underlineTabClass, underlineTabStrip } from "../kit/underline-tabs"
+import { underlineTabClass, underlineTabLabel, underlineTabStrip } from "../kit/underline-tabs"
 import { Message } from "./message"
 import type { Model } from "./model"
 import { filtersOf, tabOf } from "./requests"
@@ -110,7 +111,7 @@ const tabs = (h: H, model: Model): Html => {
 						),
 					),
 				],
-				[TAB_LABELS[tab]],
+				[underlineTabLabel(h, TAB_LABELS[tab])],
 			)
 		}),
 	)
@@ -131,20 +132,21 @@ const chipsRow = (h: H, model: Model): ReadonlyArray<Html> => {
 						variant: "meta",
 						size: "xs",
 						mono: true,
-						className: "h-auto px-1.5 py-0.5 hover:text-foreground active:text-foreground",
+						className: "h-auto px-1.5 py-0.5",
 						onClick: Message.ChangedFilter({ key: chip.key, value: undefined }),
 						attributes: [h.Key(`${chip.key}:${chip.value}`)],
 					},
 					[chip.label, " ✕"],
 				),
 			),
-			button(
+			textLink(
 				h,
 				{
-					variant: "link",
-					size: "xs",
-					className: "h-auto px-1 text-3xs text-muted-foreground sm:text-3xs",
-					attributes: [h.OnClick(Message.ClickedClearFilters())],
+					tone: "muted",
+					size: "3xs",
+					weight: "medium",
+					className: "px-1",
+					onClick: Message.ClickedClearFilters(),
 				},
 				["Clear all"],
 			),
@@ -152,13 +154,7 @@ const chipsRow = (h: H, model: Model): ReadonlyArray<Html> => {
 	]
 }
 
-const body = (
-	h: H,
-	model: Model,
-	timeZone: string,
-	isNarrow: boolean,
-	hasProductAnalytics: boolean,
-): Html => {
+const body = (h: H, model: Model, timeZone: string, isNarrow: boolean): Html => {
 	if (tabOf(model.search) === "ai") return aiTab(h, model, timeZone)
 	if (tabOf(model.search) === "search") return searchTab(h, model, isNarrow)
 	const presence = presenceOf(model.presence, "sessions")
@@ -173,7 +169,7 @@ const body = (
 			action: "Set up web analytics",
 			guideDocs: "webAnalytics",
 		})
-	return overviewContent(h, model, timeZone, isNarrow, hasProductAnalytics)
+	return overviewContent(h, model, timeZone, isNarrow)
 }
 
 export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, inputs, h) => {
@@ -185,6 +181,7 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 				h,
 				{
 					title: "Web analytics",
+					description: "Visitors, pages, referrers, AI traffic and search results for your sites.",
 					gap: "lg",
 					filters:
 						tabOf(model.search) === "search" ? searchEventRail(h, model) : filtersRail(h, model),
@@ -207,16 +204,7 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 					]),
 					tabs: tabs(h, model),
 				},
-				[
-					...chipsRow(h, model),
-					body(
-						h,
-						model,
-						timeZone,
-						inputs.isBelowSm === true,
-						inputs.context.hasProductAnalytics === true,
-					),
-				],
+				[...chipsRow(h, model), body(h, model, timeZone, inputs.isBelowSm === true)],
 			),
 			expandDialog(h, model, timeZone),
 		],

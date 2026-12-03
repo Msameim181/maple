@@ -90,6 +90,7 @@
 				"maple/hover-edge": "error",
 				"maple/font-weight-scale": "error",
 				"maple/no-legacy-utility": "error",
+				"maple/no-mono-numbers": "error",
 				"maple/no-off-grid-spacing": "error",
 				"maple/no-unknown-color-token": "error",
 				"maple/surface-washes": "error",
@@ -101,6 +102,7 @@
 				"maple/no-raw-shadow": "error",
 				"maple/no-transition-all": "error",
 				"maple/single-tooltip-delay": "error",
+				"maple/one-save-bar": "error",
 				"maple/tone-alpha-steps": "error",
 				"maple/no-raw-color": "error",
 				"maple/no-arbitrary-text-size": "error",
@@ -121,6 +123,7 @@
 				"maple/prefer-stack": "error",
 				"maple/prefer-typography": "error",
 				"maple/empty-copy": "error",
+				"maple/failure-not-empty": "error",
 				"maple/kit-class-layout-only": "error",
 				"maple/no-arbitrary-z": "error",
 				"maple/no-handrolled-kit-look": "error",
@@ -566,7 +569,7 @@
 								"message": "The sdk-core root tier is bundled server-side; it must not import the DOM tier."
 							},
 							{
-								"name": "web-vitals",
+								"regex": "^web-vitals($|/)",
 								"message": "The sdk-core root tier is bundled server-side; it must not import the DOM tier."
 							}
 						]

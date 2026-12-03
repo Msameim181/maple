@@ -17,6 +17,7 @@ import { sectionHeading } from "../../kit/section-heading"
 import { actorInitials, KIND_DOT, KIND_LABEL, type VersionRow } from "./history"
 import { Message } from "./message"
 import { isWriteBlocked } from "./mode"
+import { gatedControl } from "../../kit/session-grants"
 import type { Model } from "./model"
 import { typography, typographyClass } from "@maple/views/ui/typography"
 import { hstack, vstack } from "@maple/views/ui/stack"
@@ -67,9 +68,10 @@ const versionItem = (
 										h,
 										{
 											variant: "label",
+											tone: isPreviewing ? "primary" : "subtle",
 											className: isPreviewing
-												? "text-primary"
-												: "text-foreground-subtle group-hover:text-foreground-soft",
+												? undefined
+												: "group-hover:text-foreground-soft",
 										},
 										[KIND_LABEL[version.changeKind]],
 									),
@@ -78,8 +80,9 @@ const versionItem = (
 												badge(
 													h,
 													{
-														variant: "tag",
-														className: "bg-primary-a2 text-primary",
+														variant: "live",
+														size: "xs",
+														caps: true,
 													},
 													["Current"],
 												),
@@ -194,7 +197,8 @@ export const historyPanel = (h: H, model: Model, clock: Clock): Html => {
 				{
 					label: "Close history panel",
 					size: "icon-xs",
-					className: "ml-auto text-muted-foreground hover:text-foreground active:text-foreground",
+					variant: "ghost-muted",
+					className: "ml-auto",
 					attributes: [h.OnClick(Message.ClickedCloseHistory())],
 				},
 				[icon(h, "XmarkIcon")],
@@ -270,23 +274,25 @@ export const previewBanner = (h: H, model: Model, version: VersionRow, clock: Cl
 						},
 						["Cancel"],
 					),
-					button(
-						h,
-						{
-							variant: "default",
-							size: "sm",
-							isDisabled: isRestoreBlocked,
-							attributes: [
-								h.OnClick(Message.ClickedRestoreVersion()),
-								...(isRestoreBlocked ? [h.AriaDescribedBy(RESTORE_BLOCKED_ID)] : []),
+					gatedControl(h, model, "dashboards:edit", (isLocked) =>
+						button(
+							h,
+							{
+								variant: "default",
+								size: "sm",
+								isDisabled: isRestoreBlocked || isLocked,
+								attributes: [
+									h.OnClick(Message.ClickedRestoreVersion()),
+									...(isRestoreBlocked ? [h.AriaDescribedBy(RESTORE_BLOCKED_ID)] : []),
+								],
+							},
+							[
+								icon(h, "ArrowPathIcon", {
+									attributes: [h.DataAttribute("icon", "inline-start")],
+								}),
+								"Restore this version",
 							],
-						},
-						[
-							icon(h, "ArrowPathIcon", {
-								attributes: [h.DataAttribute("icon", "inline-start")],
-							}),
-							"Restore this version",
-						],
+						),
 					),
 				]),
 			],

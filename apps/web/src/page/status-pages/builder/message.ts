@@ -23,6 +23,7 @@ import { SessionGrants } from "../../kit/session-grants"
 
 export const Message = defineMessageUnion({
 	ReadClock: { nowMs: Schema.Number },
+	ComputedOrgKey: { orgKey: Schema.String },
 	CompletedFetchSession: SessionGrants,
 	CompletedFetchMonitors: { key: Schema.String, result: LoadOutcome(Schema.Array(V2UptimeMonitor)) },
 	ClickedRetry: {},
@@ -50,7 +51,7 @@ export const Message = defineMessageUnion({
 	GotAddSheetMessage: { message: Dialog.Message },
 	GotAddPickerMessage: { message: PickerMessage },
 	ClickedSubmitAdd: {},
-	CompletedCreateMonitor: { result: LoadOutcome(V2UptimeMonitor) },
+	CompletedCreateMonitor: { session: Schema.Number, result: LoadOutcome(V2UptimeMonitor) },
 	CompletedFocus: {},
 	PickedPreset: { preset: StatusPageThemePreset },
 	PickedAppearance: { appearance: StatusPageThemeAppearance },

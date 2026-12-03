@@ -1,5 +1,37 @@
 # @maple-dev/alchemy
 
+## 0.8.2
+
+### Patch Changes
+
+- Updated dependencies [edb4a4c]
+- Updated dependencies [c50dd39]
+- Updated dependencies [c50dd39]
+    - @maple-dev/effect-sdk@0.17.1
+
+## 0.8.1
+
+### Patch Changes
+
+- 262e616: New package `@maple-dev/vite`: `mapleSourceMaps()` source maps for any Vite build, no Alchemy needed. It turns on hidden source maps, gives each built JS file a debug id, moves the maps out of the deployed output and uploads them to Maple at the end of `vite build`, with `MAPLE_API_KEY` (or `apiKey`). Without a key it warns and keeps the maps on disk; `failOnError` fails the build on a failed upload. `@maple-dev/alchemy` shares the same plugin core and upload planning, with no behaviour change.
+- Updated dependencies [01a97f2]
+    - @maple-dev/effect-sdk@0.17.0
+
+## 0.8.0
+
+### Minor Changes
+
+- 6cfae23: Automatic source map uploads. `@maple-dev/alchemy/vite` exports `mapleSourceMaps()`, a Vite plugin that turns on hidden source maps, gives each built JS file a debug id and moves the maps out of the deployed output into `.maple/sourcemaps/<outDir>` with a manifest. The new `Maple.SourceMaps` resource uploads them through `POST /v2/source_maps` after the build, again only when the maps changed; deleting it keeps the uploaded maps, which earlier releases still need. `matchBy: "release"` uploads without debug ids, for telemetry that reports none. `MapleApiContract` gains `upload` for raw request bodies.
+
+## 0.7.1
+
+### Patch Changes
+
+- Updated dependencies [a49f40c]
+- Updated dependencies [0aec646]
+- Updated dependencies [7601363]
+    - @maple-dev/effect-sdk@0.16.0
+
 ## 0.7.0
 
 ### Minor Changes

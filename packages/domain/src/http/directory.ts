@@ -8,6 +8,7 @@ import { Schema } from "effect"
 import { OrgId, UserId } from "@maple/primitives"
 import { SelfHostedLoginResponse } from "./auth"
 import { SessionAuthorization, UnauthorizedError } from "./current-tenant"
+import { EndpointAccess, handlerChecks, requires } from "./endpoint-access"
 
 /** Org ids are permanent slugs; they also name the org's ClickHouse database. */
 export const DIRECTORY_ORG_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/
@@ -213,13 +214,13 @@ export class DirectoryPublicApiGroup extends HttpApiGroup.make("directoryPublic"
 	.prefix("/api/auth") {}
 
 export class DirectoryApiGroup extends HttpApiGroup.make("directory")
-	.add(HttpApiEndpoint.get("me", "/me", { success: MeResponse, error: DirectoryErrors }))
+	.add(HttpApiEndpoint.get("me", "/me", { success: MeResponse, error: DirectoryErrors }).annotate(EndpointAccess, "personal"))
 	.add(
 		HttpApiEndpoint.post("switchOrg", "/switch-org", {
 			payload: SwitchOrgRequest,
 			success: SelfHostedLoginResponse,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, "personal"),
 	)
 	.add(HttpApiEndpoint.get("listMembers", "/members", { success: MembersResponse, error: DirectoryErrors }))
 	.add(
@@ -228,36 +229,36 @@ export class DirectoryApiGroup extends HttpApiGroup.make("directory")
 			payload: UpdateMemberRequest,
 			success: DirectoryOkResponse,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, requires("members:manage")),
 	)
 	.add(
 		HttpApiEndpoint.delete("removeMember", "/members/:userId", {
 			params: { userId: UserId },
 			success: DirectoryOkResponse,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, requires("members:manage")),
 	)
 	.add(
 		HttpApiEndpoint.post("createInvitation", "/invitations", {
 			payload: CreateInvitationRequest,
 			success: DirectoryInvitation,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, requires("members:manage")),
 	)
 	.add(
 		HttpApiEndpoint.delete("revokeInvitation", "/invitations/:invitationId", {
 			params: { invitationId: Schema.String },
 			success: DirectoryOkResponse,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, requires("members:manage")),
 	)
-	.add(HttpApiEndpoint.get("listOrgs", "/orgs", { success: OrgsResponse, error: DirectoryErrors }))
+	.add(HttpApiEndpoint.get("listOrgs", "/orgs", { success: OrgsResponse, error: DirectoryErrors }).annotate(EndpointAccess, "personal"))
 	.add(
 		HttpApiEndpoint.post("createOrg", "/orgs", {
 			payload: CreateOrgRequest,
 			success: DirectoryOrg,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, handlerChecks("members:manage")),
 	)
 	.add(
 		HttpApiEndpoint.patch("renameOrg", "/orgs/:orgId", {
@@ -265,14 +266,14 @@ export class DirectoryApiGroup extends HttpApiGroup.make("directory")
 			payload: RenameOrgRequest,
 			success: DirectoryOkResponse,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, handlerChecks("members:manage")),
 	)
 	.add(
 		HttpApiEndpoint.delete("deleteOrg", "/orgs/:orgId", {
 			params: { orgId: OrgId },
 			success: DirectoryOkResponse,
 			error: DirectoryErrors,
-		}),
+		}).annotate(EndpointAccess, handlerChecks("members:manage")),
 	)
 	.add(HttpApiEndpoint.get("listUsers", "/users", { success: UsersResponse, error: DirectoryErrors }))
 	// IT-only: verification is realm-wide, so an org admin could otherwise enrol an address into every org that invited it.
@@ -287,14 +288,14 @@ export class DirectoryApiGroup extends HttpApiGroup.make("directory")
 			params: { userId: UserId },
 			success: DirectoryOkResponse,
 			error: [...DirectoryErrors, DirectoryUpstreamError],
-		}),
+		}).annotate(EndpointAccess, handlerChecks("members:manage")),
 	)
 	.add(
 		HttpApiEndpoint.post("markVerified", "/users/:userId/mark-verified", {
 			params: { userId: UserId },
 			success: DirectoryOkResponse,
 			error: [...DirectoryErrors, DirectoryUpstreamError],
-		}),
+		}).annotate(EndpointAccess, handlerChecks("members:manage")),
 	)
 	.prefix("/api/directory")
 	.middleware(SessionAuthorization) {}

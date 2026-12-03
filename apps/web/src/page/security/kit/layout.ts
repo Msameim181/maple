@@ -1,3 +1,5 @@
+import type { AiCardGate } from "@maple/domain/billing"
+import { aiCardNotice } from "../../kit/billing/ai-card-gate"
 import type { Html, HtmlBuilder } from "foldkit/html"
 import { AppRoute, hrefOf } from "../../../route"
 import type { BreadcrumbEntry } from "../../../shell"
@@ -182,16 +184,16 @@ const codeTabs = <M>(h: HtmlBuilder<M>, active: CodeTab): Html =>
 	)
 
 const DESCRIPTION = {
-	code: "Deep code audits of your connected repositories. Findings are visible to org admins and engineers.",
+	code: "Deep code audits of your connected repositories. Findings are visible to roles that open the Security Center.",
 	exposure: "Scanners probing your HTTP services over the last 7 days, read from server spans.",
-	cloud: "GuardDuty, Security Hub, Inspector and Access Analyzer findings from your AWS accounts, matched to the services they affect.",
+	cloud: "Findings from AWS security services and Google Cloud Security Command Center, matched to the services they affect.",
 	devices: "Failing policies and vulnerable software from your device management tools, synced every hour.",
 	runtimes:
 		"The language runtime each service reports, checked for known vulnerabilities and end-of-life dates.",
 	dependencies:
 		"Known vulnerable packages in your connected repositories' lockfiles, rescanned on every push.",
 	auditLog:
-		"Who changed what, and what was refused, in Maple and your connected platforms. Visible to org admins.",
+		"Who changed what, and what was refused, in Maple and your connected platforms. Visible to roles that read the audit log.",
 	detections:
 		"A detection opens an alert incident when enough matching audit events arrive within its window.",
 } satisfies Record<SecuritySource, string>
@@ -209,6 +211,8 @@ type SecurityLayoutOptions = Readonly<{
 	actions?: Html
 	/** Dialogs the page owns, rendered after the content. */
 	overlay?: ReadonlyArray<Html>
+	/** Audits run on Maple AI: on `code`, a notice above the content asks for a card first. */
+	aiCardGate?: AiCardGate
 }>
 
 export const securityLayout = <M>(
@@ -230,7 +234,15 @@ export const securityLayout = <M>(
 			tabs: options.source === "code" ? codeTabs(h, options.codeTab ?? "overview") : undefined,
 			scrollClassName: "pb-8",
 		},
-		[stack(h, children), ...(options.overlay ?? [])],
+		[
+			stack(h, [
+				...(options.aiCardGate === undefined || options.source !== "code"
+					? []
+					: [aiCardNotice(h, options.aiCardGate)]),
+				...children,
+			]),
+			...(options.overlay ?? []),
+		],
 	)
 
 /** A four-tile stat rail keeps two columns until the page is wide enough for four. */

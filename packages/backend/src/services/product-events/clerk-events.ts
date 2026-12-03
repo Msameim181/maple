@@ -27,6 +27,8 @@ export const ClerkUserCreatedData = Schema.Struct({
 	external_accounts: Schema.optionalKey(Schema.Array(ClerkExternalAccount)),
 	/** Epoch ms. */
 	created_at: Schema.optionalKey(Schema.Number),
+	/** Browser-written at sign-up; read only through `decodeAdClick`. */
+	unsafe_metadata: Schema.optionalKey(Schema.Unknown),
 })
 
 /**
@@ -43,9 +45,13 @@ export const ClerkUserCreatedData = Schema.Struct({
  * with is still re-read from Clerk.
  */
 export const ClerkOrganizationMembershipData = Schema.Struct({
+	/** The membership's own id (`orgmem_...`); a rejoin gets a new one. */
+	id: Schema.optionalKey(Schema.String),
 	organization: Schema.Struct({ id: Schema.String }),
 	public_user_data: Schema.Struct({ user_id: Schema.String }),
 	role: Schema.optionalKey(Schema.String),
+	/** Carries a custom role's permissions (`maple_role`); read with `Policy.customPermissionsFromMembershipMetadata`. */
+	public_metadata: Schema.optionalKey(Schema.Unknown),
 })
 export type ClerkOrganizationMembershipData = Schema.Schema.Type<typeof ClerkOrganizationMembershipData>
 

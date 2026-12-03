@@ -1,3 +1,4 @@
+import * as Policy from "@maple/domain/policy"
 import { afterEach, describe, expect, it } from "@effect/vitest"
 import {
 	ApiSchemaErrors,
@@ -40,6 +41,7 @@ const makeHarness = (role: string) => {
 						orgId: Schema.decodeSync(OrgId)("acme"),
 						userId: Schema.decodeSync(UserId)("alice"),
 						roles: [Schema.decodeSync(RoleName)(role)],
+						permissions: Policy.grantsOf([Schema.decodeSync(RoleName)(role)]),
 						authMode: "clerk",
 					}),
 				),

@@ -18,7 +18,7 @@ import { V2RateLimited } from "./errors"
 import { publicError } from "./public-error"
 import { DeviceCredentialPublicId } from "./resource-ids"
 import { InstallationId } from "./widget-credentials"
-import { AnalystAccess } from "../analyst-access"
+import { EndpointAccess, requires } from "../endpoint-access"
 
 /**
  * Device-bound credentials (DPoP, RFC 9449) for the mobile Home Screen widgets.
@@ -93,7 +93,8 @@ export const V2DeviceCredential = Schema.Struct({
 		description: "RFC 7638 SHA-256 thumbprint of the registered key; the `cnf.jkt` of every token.",
 	}),
 	scopes: Schema.Array(Schema.String).annotate({
-		description: "Fixed by the server. Today, exactly `widget_summary:read`.",
+		description:
+			"Fixed by the server. Today `widget_summary:read`, the widgets' reads, and for a member who may respond to incidents `widget_summary:write`, acknowledging a page from a widget.",
 	}),
 	attested: Schema.Boolean.annotate({
 		description: "Whether an App Attest attestation for this installation verified.",
@@ -118,7 +119,7 @@ export const V2DeviceCredential = Schema.Struct({
 			organization_id: "org_2abcDEF",
 			installation_id: "F9E1B4C0-8F2A-4C6D-9E1B-4C08F2A4C6D9",
 			jkt: "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I",
-			scopes: ["widget_summary:read"],
+			scopes: ["widget_summary:read", "widget_summary:write"],
 			attested: true,
 			created_at: "2026-10-24T09:10:00.000Z",
 			expires_at: "2026-11-23T09:10:00.000Z",
@@ -190,7 +191,7 @@ export class V2DeviceCredentialsApiGroup extends HttpApiGroup.make("deviceCreden
 				persistence,
 			],
 		})
-			.annotate(AnalystAccess, "personal")
+			.annotate(EndpointAccess, requires("devices:connect"))
 			.annotateMerge(
 				OpenApi.annotations({
 					identifier: "registerDeviceCredential",
@@ -206,7 +207,7 @@ export class V2DeviceCredentialsApiGroup extends HttpApiGroup.make("deviceCreden
 			success: V2DeviceCredentialDeleteResponse,
 			error: [sessionRequired, persistence],
 		})
-			.annotate(AnalystAccess, "personal")
+			.annotate(EndpointAccess, "personal")
 			.annotateMerge(
 				OpenApi.annotations({
 					identifier: "revokeDeviceCredential",
@@ -221,14 +222,16 @@ export class V2DeviceCredentialsApiGroup extends HttpApiGroup.make("deviceCreden
 			params: { installation_id: InstallationId },
 			success: V2AttestationChallenge,
 			error: [sessionRequired, publicError(DeviceTokensUnavailableError)],
-		}).annotateMerge(
-			OpenApi.annotations({
-				identifier: "getDeviceAttestationChallenge",
-				summary: "Get an App Attest challenge",
-				description:
-					"Returns a single-use challenge, valid for five minutes, for an App Attest attestation of this installation's registration. Signed-in sessions only.",
-			}),
-		),
+		})
+			.annotate(EndpointAccess, "personal")
+			.annotateMerge(
+				OpenApi.annotations({
+					identifier: "getDeviceAttestationChallenge",
+					summary: "Get an App Attest challenge",
+					description:
+						"Returns a single-use challenge, valid for five minutes, for an App Attest attestation of this installation's registration. Signed-in sessions only.",
+				}),
+			),
 	)
 	.prefix("/v2/device_credentials")
 	.middleware(AuthorizationV2)
@@ -253,7 +256,7 @@ export class V2DeviceTokensApiGroup extends HttpApiGroup.make("deviceTokens")
 				publicError(DeviceCredentialPersistenceError),
 			],
 		})
-			.annotate(AnalystAccess, "personal")
+			.annotate(EndpointAccess, requires("devices:connect"))
 			.annotateMerge(
 				OpenApi.annotations({
 					identifier: "issueDeviceToken",

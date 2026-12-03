@@ -16,6 +16,7 @@ import * as Tooltip from "@maple/views/ui/tooltip"
 import { typography } from "@maple/views/ui/typography"
 import { placementOf, popupIdOf, triggerIdOf } from "./menus"
 import { billingBanners } from "./billing-banners"
+import { getNoCardTrial } from "../page/kit/billing/plan-gating"
 import * as SupportChannelView from "./support-channel-view"
 import { Message } from "./message"
 import { type Model, type ShellClerk, shellAudience } from "./model"
@@ -68,7 +69,7 @@ const railTipTitles = (model: Model, clerk: ShellClerk | null): ReadonlyArray<st
 		"Search",
 		...Arr.flatMap(shellNavGroups(clerk), (group) => Arr.map(group.items, (item) => item.title)),
 		...(isPillShown(onCall) ? [onCallDetail(onCall)] : []),
-		...(shellAudience(clerk) === "analyst" ? [] : ["Sources", "Settings"]),
+		...(shellAudience(clerk) === "operator" ? ["Sources", "Settings"] : []),
 	]
 }
 
@@ -124,9 +125,6 @@ export type FrameInputs = Readonly<{
 	topbarActions: () => Html
 	/** The page's source, linked from the top bar. */
 	sourceLink?: SourceLink | null
-	/** `held`: the page left is drawn while the next loads; `waited`: the next page, shown after the hold
-	 * with no skeleton delay (`page/page-hold.ts`). */
-	pageHold?: "held" | "waited" | null
 }>
 
 const supportChannelDialog = (h: HtmlBuilder<Message>, model: Model, clerk: ShellClerk): Html =>
@@ -152,15 +150,9 @@ const appUpdatePill = (h: HtmlBuilder<Message>): Html =>
 		},
 		[
 			typography(h, { size: "sm", tone: "soft" }, ["Maple was updated"]),
-			button(
-				h,
-				{
-					size: "xs",
-					className: "rounded-full before:rounded-full",
-					attributes: [h.OnClick(Message.ClickedReload())],
-				},
-				["Reload"],
-			),
+			button(h, { shape: "pill", size: "xs", attributes: [h.OnClick(Message.ClickedReload())] }, [
+				"Reload",
+			]),
 		],
 	)
 
@@ -191,33 +183,30 @@ export const frameView = Submodel.defineView<Model, Message, FrameInputs>((model
 					],
 					["Skip to main content"],
 				),
-				pageLayoutRoot(
-					h,
-					[
-						topbar(
-							h,
-							model,
-							inputs.breadcrumbs,
-							inputs.topbarActions(),
-							railTriggers,
-							!hidesTopbarConnect(inputs.currentPath) &&
-								shellAudience(inputs.clerk ?? null) !== "analyst",
-							inputs.sourceLink ?? null,
-						),
-						...(inputs.clerk === undefined || inputs.clerk === null
-							? []
-							: billingBanners(
-									h,
-									Option.fromNullishOr(inputs.clerk.customer),
-									model.isQuotaApproachingDismissed,
-								)),
-						page.body,
-					],
-					undefined,
-					inputs.pageHold === undefined || inputs.pageHold === null
+				pageLayoutRoot(h, [
+					topbar(
+						h,
+						model,
+						inputs.breadcrumbs,
+						inputs.topbarActions(),
+						railTriggers,
+						!hidesTopbarConnect(inputs.currentPath) &&
+							shellAudience(inputs.clerk ?? null) === "operator",
+						inputs.sourceLink ?? null,
+						inputs.clerk === undefined || inputs.clerk === null
+							? null
+							: getNoCardTrial(inputs.clerk.customer, inputs.clerk.customerReadAtMs),
+					),
+					...(inputs.clerk === undefined || inputs.clerk === null
 						? []
-						: [h.DataAttribute("page-hold", inputs.pageHold)],
-				),
+						: billingBanners(
+								h,
+								Option.fromNullishOr(inputs.clerk.customer),
+								model.isQuotaApproachingDismissed,
+								inputs.clerk.customerReadAtMs,
+							)),
+					page.body,
+				]),
 				...(model.isAppOutdated ? [appUpdatePill(h)] : []),
 				// The rails' sheets below `lg` (each portal moves itself to <body> while open).
 				...railSheets,

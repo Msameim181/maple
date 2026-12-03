@@ -1,5 +1,6 @@
 import { AsyncData } from "foldkit"
 import { describe, expect, test } from "vitest"
+import { GcpMessage } from "../../page/infra-integrations/gcp/integration/gcp"
 import { Message as IntegrationsMessage } from "../../page/integrations/message"
 import * as ToggleGroup from "@maple/views/ui/toggle-group"
 import { LAB_STATES } from "./fixture"
@@ -44,10 +45,22 @@ describe("gcp connect lab", () => {
 		const waiting = pick(opened(), "waiting")
 		const closed = update(
 			waiting,
-			Message.GotHubMessage({ message: IntegrationsMessage.ClosedGcpConfigure() }),
+			Message.GotHubMessage({
+				message: IntegrationsMessage.GotGcpMessage({ message: GcpMessage.ClosedGcpConfigure() }),
+			}),
 		).model
 		expect(closed.hub.gcpCard.configure).toBeNull()
 		const reopened = update(closed, Message.ClickedReopen()).model
 		expect(reopened.hub.gcpCard.configure?.opened?.rerun).toBe(false)
+	})
+
+	test("the security states stage security findings, and a deployment without metrics", () => {
+		const security = pick(opened(), "configure-security")
+		expect(security.hub.gcpCard.configure?.chooseFlags.security_enabled).toBe(true)
+		const noMetrics = pick(opened(), "configure-no-metrics")
+		const status = noMetrics.hub.statuses.gcp.data
+		expect(AsyncData.isSuccess(status) && status.data.metrics_available).toBe(false)
+		const manual = pick(opened(), "manual-security-only")
+		expect(manual.hub.gcpCard.configure?.method).toBe("manual")
 	})
 })

@@ -1,3 +1,6 @@
+import type { AiCardGate } from "@maple/domain/billing"
+import { aiCardAction } from "../../kit/billing/ai-card-gate"
+import { isSloBudgetIncident } from "@maple/domain/slo"
 import { isUptimeCertificateIncident } from "@maple/domain/uptime"
 import type {
 	AlertCheckDocument,
@@ -15,14 +18,17 @@ import {
 } from "@maple/web-data/alerts/form-utils"
 import {
 	acknowledgedLine,
+	budgetUsedLabel,
 	buildIncidentTimeline,
 	conditionPhrase,
 	holdReasonLabel,
 	incidentGroup,
 	type IncidentTimelineEntry,
 	signalTitle,
+	timeToAcknowledge,
 } from "@maple/web-data/alerts/incident-timeline"
 import { incidentTitle, isQueryIncident } from "@maple/web-data/alerts/overview-derive"
+import { confirmDialog } from "@maple/views/ui/confirm-dialog"
 import { formatDateInTimezone, formatTimeInTimezone } from "@maple/ui/lib/timezone-format"
 import { Option, Array as Arr, String as Str } from "effect"
 import { AsyncData, Submodel } from "foldkit"
@@ -35,7 +41,7 @@ import { budgetsHref } from "../../cost/kit/budget-format"
 import { button, linkButton } from "@maple/views/ui/button"
 import { eyebrow } from "@maple/views/ui/eyebrow"
 import { icon } from "@maple/views/ui/icon"
-import { pageTitle } from "@maple/views/ui/page-layout"
+import { detailTitle, detailTitleSkeleton } from "../../kit/detail-header"
 import { skeleton } from "@maple/views/ui/skeleton"
 import { hstack, vstack } from "@maple/views/ui/stack"
 import type { PageViewInputs } from "../../contract"
@@ -52,7 +58,7 @@ import { RULE_CHART_TOKENS, ruleChart } from "../shared/rule-chart"
 import { msIso } from "../../kit/alert-time"
 import { groupPreviewOf, type IncidentView, incidentViewOf, ruleStatesOf } from "./derive"
 import { Message } from "./message"
-import type { Model } from "./model"
+import { type Model, RESOLVE_DIALOG_ID } from "./model"
 import { type EscalationData, incidentRail } from "./view-rail"
 import { activeSilenceFor } from "../shared/silences"
 import { silenceBadge, silenceButton, silenceCheckFailed } from "../shared/silence-view"
@@ -94,12 +100,27 @@ const statusLine = <M>(
 			"Resolved ",
 			...(incident.resolvedAt ? [at(incident.resolvedAt)] : []),
 			` · lasted ${formatAlertDuration(incident.firstTriggeredAt, incident.resolvedAt)}`,
+			...Option.match(Option.fromNullishOr(timeToAcknowledge(incident)), {
+				onNone: () => [],
+				onSome: (waited) => [` · acknowledged after ${waited}`],
+			}),
 		]
 	const acked = acknowledgedLine(incident)
+	const waited = timeToAcknowledge(incident)
 	const ackSuffix: ReadonlyArray<Html | string> =
 		acked === null || incident.acknowledgedAt === null
 			? []
-			: [` · ${acked} at `, at(incident.acknowledgedAt)]
+			: [
+					` · ${acked} at `,
+					at(incident.acknowledgedAt),
+					...(waited === null
+						? []
+						: [
+								incident.acknowledgedAt === incident.firstAcknowledgedAt
+									? `, ${waited} after it opened`
+									: `, first acknowledged after ${waited}`,
+							]),
+				]
 	if (incident.holdReason != null)
 		return [`Waiting on data · ${holdReasonLabel[incident.holdReason]}`, ...ackSuffix]
 	return [
@@ -134,38 +155,44 @@ export const headerTitle = <M>(
 				: // An anomaly's severity badge says how bad it is: no threshold to read out.
 					isAnomaly
 					? [`Rule ${rule?.name ?? incident.ruleName}`, "detected by Maple's anomaly detector"]
-					: isSlo
+					: isSloBudgetIncident(incident)
 						? [
-								"SLO burn rate",
-								// A resolved incident's last value is the healthy burn it ended on.
+								// A spent budget is no burn: it reads the share used, never a factor.
+								"SLO error budget",
 								incident.status === "resolved"
 									? null
-									: `now ${formatSignalValue(incident.signalType, incident.lastObservedValue)}`,
-								group,
+									: Str.uncapitalize(budgetUsedLabel(incident.lastObservedValue)),
 							]
-						: [
-								isQuery ? group : `Rule ${rule?.name ?? incident.ruleName}`,
-								`${isQuery ? "value" : Str.toLowerCase(signalLabels[incident.signalType])} ${conditionPhrase(incident)}${rule != null ? ` over ${rule.windowMinutes}m` : ""}`,
-								rule != null && rule.environments.length > 0
-									? Arr.join(rule.environments, ", ")
-									: null,
-							],
+						: isSlo
+							? [
+									"SLO burn rate",
+									// A resolved incident's last value is the healthy burn it ended on.
+									incident.status === "resolved"
+										? null
+										: `now ${formatSignalValue(incident.signalType, incident.lastObservedValue)}`,
+									group,
+								]
+							: [
+									isQuery ? group : `Rule ${rule?.name ?? incident.ruleName}`,
+									`${isQuery ? "value" : Str.toLowerCase(signalLabels[incident.signalType])} ${conditionPhrase(incident)}${rule != null ? ` over ${rule.windowMinutes}m` : ""}`,
+									rule != null && rule.environments.length > 0
+										? Arr.join(rule.environments, ", ")
+										: null,
+								],
 			(part) => part != null,
 		),
 		" · ",
 	)
-	return h.div(
-		[h.Class("min-w-0 space-y-2")],
-		[
-			hstack(h, { gap: "2.5", align: "center", wrap: true }, [
-				severityBadge(h, incident.severity),
-				...badges,
-				typography(h, { size: "xs", tone: "muted" }, statusLine(h, incident, now, timeZone)),
-			]),
-			pageTitle(h, { title }, [title]),
-			typography(h, { size: "xs", tone: "muted", truncate: true, as: "p" }, [subline]),
+	return detailTitle(h, {
+		kind: ["Incident"],
+		title: [title],
+		description: [subline],
+		meta: [
+			severityBadge(h, incident.severity),
+			...badges,
+			typography(h, { size: "xs", tone: "muted" }, statusLine(h, incident, now, timeZone)),
 		],
-	)
+	})
 }
 
 const isOpenIncident = (model: Model): boolean =>
@@ -223,11 +250,42 @@ export const acknowledgeAction = <M>(
 	]
 }
 
+/** The incident header's Resolve button, which asks first; nothing once the incident resolved. */
+export const resolveAction = <M>(
+	h: HtmlBuilder<M>,
+	options: Readonly<{
+		incident: AlertIncidentDocument
+		isLoading: boolean
+		isDisabled?: boolean
+		onResolve: M
+	}>,
+): ReadonlyArray<Html> =>
+	options.incident.status !== "open"
+		? []
+		: [
+				button(
+					h,
+					{
+						variant: "outline",
+						size: "sm",
+						isLoading: options.isLoading,
+						isDisabled: options.isDisabled,
+						attributes: [h.OnClick(options.onResolve)],
+					},
+					["Resolve"],
+				),
+			]
+
+/** What a resolve by hand does, said before it is done: the all-clear cannot be taken back. */
+export const RESOLVE_DIALOG_DESCRIPTION =
+	"Everyone this incident notified gets the all-clear, and its escalation stops. If the rule still breaches, no new incident opens for it until a check reads healthy or reads no data, and for a day at most."
+
 /** A link to the incident's investigation, or the button that starts one for who may run one. */
 const investigateAction = (
 	h: H,
 	model: Model,
 	investigation: V2Investigation | null,
+	aiCardGate: AiCardGate | undefined,
 ): ReadonlyArray<Html> => {
 	if (investigation !== null)
 		return [
@@ -242,21 +300,24 @@ const investigateAction = (
 			),
 		]
 	return [
+		// The permission denial wins: the card link only takes a start button the viewer could use.
 		gatedControl(h, model, "investigations:run", (isLocked) =>
-			button(
-				h,
-				{
-					variant: "outline",
-					size: "sm",
-					isDisabled:
-						isLocked ||
-						model.isStartingInvestigation ||
-						AsyncData.isLoading(model.investigation.data) ||
-						AsyncData.isIdle(model.investigation.data),
-					attributes: [h.OnClick(Message.ClickedInvestigate())],
-				},
-				[icon(h, "ChatBubbleSparkleIcon"), "Investigate"],
-			),
+			aiCardGate !== undefined && !isLocked
+				? aiCardAction(h, aiCardGate)
+				: button(
+						h,
+						{
+							variant: "outline",
+							size: "sm",
+							isDisabled:
+								isLocked ||
+								model.isStartingInvestigation ||
+								AsyncData.isLoading(model.investigation.data) ||
+								AsyncData.isIdle(model.investigation.data),
+							attributes: [h.OnClick(Message.ClickedInvestigate())],
+						},
+						[icon(h, "ChatBubbleSparkleIcon"), "Investigate"],
+					),
 		),
 	]
 }
@@ -295,7 +356,7 @@ export type IncidentBodyInputs<M> = Readonly<{
 	anomaly?: AnomalyEvidenceInputs<M> | null
 }>
 
-/** Where an audit detection's events are listed; only org admins can open it. */
+/** Where an audit detection's events are listed; only roles with `audit_log:read` can open it. */
 const auditLogHref = () => hrefOf(AppRoute.SecurityAuditLog({ search: {} }))
 
 /**
@@ -341,7 +402,9 @@ export const incidentBody = <M>(h: HtmlBuilder<M>, inputs: IncidentBodyInputs<M>
 								[h.Class("space-y-3")],
 								[
 									eyebrow(h, { as: "h2" }, [
-										signalTitle(incident.signalType),
+										isSloBudgetIncident(incident)
+											? "SLO error budget"
+											: signalTitle(incident.signalType),
 										...(group != null ? [` · ${group}`] : []),
 									]),
 									incident.signalType === "anomaly"
@@ -362,14 +425,16 @@ export const incidentBody = <M>(h: HtmlBuilder<M>, inputs: IncidentBodyInputs<M>
 												})
 											: incident.signalType === "slo_burn_rate"
 												? sourceNote(h, {
-														text: "This incident follows an SLO burning its error budget: it opened when the burn rate held at a tier's factor over both of its windows, and resolves when the short window cools. The SLO's page charts the budget and each window's burn rate.",
+														text: isSloBudgetIncident(incident)
+															? "This incident follows an SLO's error budget: it opened when the SLO's window had used the whole budget, and resolves once bad hours leave the window and budget is left again. It reminds once a day while open. The SLO's page charts the budget."
+															: "This incident follows an SLO burning its error budget: it opened when the burn rate held at a tier's factor over both of its windows, and resolves when the short window cools. The SLO's page charts the budget and each window's burn rate.",
 														href: inputs.sourceHref ?? null,
 														label: "Open SLO",
 														fallback: { href: slosTabHref(), label: "Open SLOs" },
 													})
 												: incident.signalType === "audit"
 													? sourceNote(h, {
-															text: `This incident follows an audit log detection: it opened when the matching events that arrived within the detection's window reached its count, and resolves when they fall back below it. ${inputs.canReadAuditLog === false ? "The audit log lists the events; only org admins can open it." : "The audit log lists the events."}`,
+															text: `This incident follows an audit log detection: it opened when the matching events that arrived within the detection's window reached its count, and resolves when they fall back below it. ${inputs.canReadAuditLog === false ? "The audit log lists the events; your role can't open it." : "The audit log lists the events."}`,
 															href:
 																inputs.canReadAuditLog === true
 																	? auditLogHref()
@@ -521,10 +586,7 @@ const loading = (h: H): Html =>
 	dashboardPage(
 		h,
 		{
-			titleContent: h.div(
-				[h.Class("min-w-0 space-y-2.5"), h.AriaBusy(true)],
-				[skeleton(h, "h-3 w-32"), skeleton(h, "h-7 w-3/4"), skeleton(h, "h-5 w-48")],
-			),
+			titleContent: detailTitleSkeleton(h),
 		},
 		[skeleton(h, "h-[300px] w-full"), skeleton(h, "h-40 w-full")],
 	)
@@ -568,6 +630,18 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 									? control
 									: lockedControl(h, denialReason("incidents:respond"), control),
 						),
+						...Arr.map(
+							resolveAction(h, {
+								incident: view.incident,
+								isLoading: model.isResolving,
+								isDisabled: !canRespondToIncidents(model),
+								onResolve: Message.ClickedResolve(),
+							}),
+							(control) =>
+								canRespondToIncidents(model)
+									? control
+									: lockedControl(h, denialReason("incidents:respond"), control),
+						),
 						...(isOpenIncident(model)
 							? [
 									gatedControl(h, model, "alerts:manage", (isLocked) =>
@@ -583,6 +657,7 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 							h,
 							model,
 							AsyncData.getOrElse(model.investigation.data, () => null),
+							inputs.context.aiCardGate,
 						),
 					]),
 				},
@@ -600,6 +675,17 @@ export const view = Submodel.defineView<Model, Message, PageViewInputs>((model, 
 				view: SilenceDialogView.view,
 				viewInputs: { id: "alert-incident-silence" },
 				toParentMessage: (message) => Message.GotSilenceDialogMessage({ message }),
+			}),
+			confirmDialog(h, {
+				slotId: RESOLVE_DIALOG_ID,
+				model: model.resolveDialog,
+				toParentMessage: (message) => Message.GotResolveDialogMessage({ message }),
+				title: "Resolve this incident?",
+				description: RESOLVE_DIALOG_DESCRIPTION,
+				confirmLabel: "Resolve incident",
+				tone: "default",
+				isPending: model.isResolving,
+				onConfirm: Message.ClickedConfirmResolve(),
 			}),
 		],
 	)

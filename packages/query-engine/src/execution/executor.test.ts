@@ -20,6 +20,7 @@ import { logBodySearchMode, type WarehouseCapabilities } from "../capabilities"
 import { makeWarehouseExecutor } from "./executor"
 import { WarehouseDriverError, warehouseDriverFailure } from "./driver-error"
 import { WarehouseResponseLimitError } from "./response-limits"
+import { RAW_SQL_ROW_CAP_MESSAGE } from "../runtime/raw-sql"
 import type {
 	ExecutionTenant,
 	ResolvedWarehouseConfig,
@@ -79,7 +80,6 @@ const compiled = compileUnsafe(listRuleChecksQuery({ limit: 1, since: compiledSi
 	since: compiledSince,
 })
 const _ingestRouteIsPartOfTheCompiledType: "ingest" = compiled.route
-void _ingestRouteIsPartOfTheCompiledType
 
 // The old `sqlQuery(tenant, sql)` entry point took a raw string; scope now
 // travels on the compiled query, so these execution/span/retry tests wrap their
@@ -193,7 +193,8 @@ describe("makeWarehouseExecutor route scope", () => {
 			assert.deepStrictEqual(scopes, [
 				["scoped", "tenant"],
 				["scopedIngestRead", "tenant"],
-				["crossOrg", undefined],
+				// Named, so a host can refuse it to a caller limited to part of one org.
+				["crossOrg", "cross-org"],
 				["rawSqlQuery", undefined],
 				["ingest:traces", undefined],
 			])
@@ -1466,6 +1467,33 @@ describe("makeWarehouseExecutor raw response limits", () => {
 			)
 			assert.instanceOf(error, RawSqlValidationError)
 			assert.strictEqual(error.code, "ResourceLimit")
+		}),
+	)
+
+	it.effect("states a driver row abort as the raw SQL row cap", () =>
+		Effect.gen(function* () {
+			const executor = makeWarehouseExecutor({
+				...makeDeps([]),
+				createClient: () =>
+					Effect.succeed({
+						sql: () =>
+							Effect.try({
+								try: () => {
+									throw new WarehouseResponseLimitError({
+										kind: "rows",
+										message: "ClickHouse response exceeded rows limit (1000)",
+									})
+								},
+								catch: warehouseDriverFailure,
+							}),
+						insert: () => Effect.void,
+					}),
+			})
+			const error = yield* Effect.flip(
+				executor.rawSqlQuery(tenant, "SELECT 1 WHERE OrgId = 'org_test'"),
+			)
+			assert.instanceOf(error, RawSqlValidationError)
+			assert.strictEqual(error.message, RAW_SQL_ROW_CAP_MESSAGE)
 		}),
 	)
 

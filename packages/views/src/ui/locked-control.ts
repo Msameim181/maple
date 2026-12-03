@@ -10,18 +10,19 @@ export const lockedControl = <Message>(
 	h: HtmlBuilder<Message>,
 	reason: string,
 	control: Html,
-	options: Readonly<{ className?: string }> = {},
+	/** `tooltip`: what the hover shows when it says more than `reason` (a title line above it). */
+	options: Readonly<{ className?: string; tooltip?: string }> = {},
 ): Html =>
 	h.span(
 		[
 			h.Class(
-				`inline-flex max-w-full cursor-not-allowed *:pointer-events-none *:grayscale ${options.className ?? ""}`,
+				`inline-flex max-w-full cursor-not-allowed rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background *:pointer-events-none *:grayscale ${options.className ?? ""}`,
 			),
 			h.Tabindex(0),
 			h.Role("group"),
 			h.AriaLabel(reason),
 			h.DataAttribute("slot", "locked-control"),
-			...tooltipTrigger(h, reason),
+			...tooltipTrigger(h, options.tooltip ?? reason),
 		],
 		[control],
 	)
