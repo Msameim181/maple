@@ -111,6 +111,47 @@ docker compose up -d clickhouse                     # restarts it with the new c
 
 Your data stays in the existing volumes: do **not** run `docker compose down -v`. If the disk is already tight, run `docker system df` first and free build cache with `docker builder prune -af` (it never touches volumes). Retention deletes only when an admin saves a limit in **Settings, Data platform** or you set the guard; it drops whole days and never today's data.
 
+### Upgrading to the 0.6.2 base
+
+Checked on a copy of a running stack with data: every new database migration applied (including three upstream ones dated before ours, which still run), and the smoke test passed. Before you upgrade:
+
+- **Disk.** Rebuilding every image needs about 15 GB free for Docker. Check `docker system df`; `docker builder prune -af` frees build cache and never touches volumes.
+- **Org id override.** `MAPLE_ORG_ID_OVERRIDE` must be unset on a multi-tenant stack: set, it puts every session in one org. `grep -c '^MAPLE_ORG_ID_OVERRIDE=.' .env` should print `0`.
+- **Warehouse passwords saved before 2026-11-17.** Those were sealed in an older format that Maple no longer opens for this setting, so that org's reads and alerts fail with `Failed to decrypt ClickHouse password`. List them:
+
+  ```bash
+  docker compose exec -T postgres psql -U maple -d maple -tAc \
+    "SELECT org_id FROM org_clickhouse_settings WHERE ch_password_ciphertext LIKE 'v2.%'"
+  ```
+
+  For each org it prints, give its ClickHouse user a new password and save it again (the old one cannot be read back, and **Leave blank to keep the current password** keeps the unreadable one):
+
+  ```bash
+  . ./.env; pw=$(openssl rand -hex 24); db=org_$(echo <org-id> | tr - _)
+  docker compose exec -T clickhouse clickhouse-client --user admin --password "$CLICKHOUSE_ADMIN_PASSWORD" \
+    -q "ALTER USER \`$db\` IDENTIFIED BY '$pw'"
+  echo "$pw"
+  ```
+
+  Then, signed in as IT and switched to that org, open **Settings, Data platform**, keep the URL, user and database, paste the new password and choose **Save and test**.
+
+```bash
+cd ~/maple/deploy/docker
+cp .env ~/maple-env-$(date +%F) && chmod 600 ~/maple-env-$(date +%F)
+docker compose exec -T postgres pg_dumpall -U maple | gzip > pre-upgrade-$(date +%F).sql.gz
+git fetch origin && git merge origin/selfhost
+./scripts/gen-secrets.sh
+docker compose build                # every image changes in this release
+docker compose up -d
+./scripts/smoke-test.sh
+```
+
+What changes for people:
+
+- **Permissions.** Roles are now permission sets. A member's session holds a member's permissions; only admins manage members, the warehouse connection and retention, and IT keeps everything.
+- **Deleting an organization** is IT's alone (the **Admin** page, **Organizations**). An org admin can no longer delete their own organization from its settings.
+- **CLI and MCP logins** check the approver's current role, so someone demoted or signed out cannot approve one with an older session.
+
 ## Roll back
 
 1. `git checkout <previous commit>` and `docker compose build && docker compose up -d`.
