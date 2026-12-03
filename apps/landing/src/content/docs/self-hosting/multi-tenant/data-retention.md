@@ -59,6 +59,12 @@ Set these in `deploy/docker/.env`:
 
 The sweep endpoint, `POST /api/internal/retention/sweep`, takes the `SD_INTERNAL_TOKEN` bearer and is not reachable through the public proxy.
 
+## ClickHouse system logs
+
+ClickHouse writes its own diagnostics into `system.*_log` tables (`text_log`, `query_log`, `query_views_log`, `part_log`, `trace_log` and others) and by default keeps them forever. They hold no telemetry, the Maple storage panel does not count them, and the organization retention above does not touch them, yet on a busy server they can grow far larger than the telemetry itself. The compose stack mounts `deploy/docker/clickhouse/config.d/system-logs.xml`, which keeps them for 3 days and lowers `text_log` to warnings.
+
+On an existing server the new TTL applies when ClickHouse restarts: it renames each old table to `<name>_0` (no TTL, never shrinks) and starts a new one. Clear the old copies once with `scripts/retention-emergency.sh truncate-system-logs`.
+
 ## Disk full emergency
 
 The sweep's free-disk guard (`MAPLE_CLICKHOUSE_MIN_FREE_PERCENT`) is the automatic version of this. When the disk is already full, or ClickHouse is down, use `deploy/docker/scripts/retention-emergency.sh` on the host. It talks only to the `clickhouse` container, so it works with the Maple API, worker, scraper and Postgres stopped. Run it from `deploy/docker`:
@@ -89,4 +95,4 @@ If ClickHouse will not answer because the disk is completely full, the script pr
 
 ## Not included yet
 
-Ceilings and caps for organizations that never saved retention settings, limits above the built-in TTLs, ClickHouse system log retention, and retention for session replay blobs and Postgres tables.
+Ceilings and caps for organizations that never saved retention settings, limits above the built-in TTLs, and retention for session replay blobs and Postgres tables.

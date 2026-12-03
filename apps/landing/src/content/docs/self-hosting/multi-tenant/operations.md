@@ -97,6 +97,18 @@ Optional, in `.env` (blank means off). Recreate with `docker compose up -d maple
 | `MAPLE_CLICKHOUSE_MIN_FREE_PERCENT` | Free-disk guard: below this, the sweep drops the oldest days across all orgs. Try `15` |
 | `MAPLE_RETENTION_SWEEP_MINUTES` | Sweep interval, default 60 |
 
+### Upgrading to the system log TTL release
+
+ClickHouse's own `system.*_log` tables now keep 3 days ([details](/docs/self-hosting/multi-tenant/data-retention#clickhouse-system-logs)). Before this they grew forever and could be most of the ClickHouse volume. Organization data is not touched.
+
+```bash
+cd ~/maple/deploy/docker
+git fetch origin && git merge origin/selfhost
+docker compose up -d clickhouse                     # restarts it with the new config
+./scripts/retention-emergency.sh status             # old tables now show as <name>_0
+./scripts/retention-emergency.sh truncate-system-logs
+```
+
 Your data stays in the existing volumes: do **not** run `docker compose down -v`. If the disk is already tight, run `docker system df` first and free build cache with `docker builder prune -af` (it never touches volumes). Retention deletes only when an admin saves a limit in **Settings, Data platform** or you set the guard; it drops whole days and never today's data.
 
 ## Roll back
