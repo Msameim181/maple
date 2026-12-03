@@ -144,6 +144,7 @@ export const HttpAuthSessionLive = HttpApiBuilder.group(MapleApi, "authSession",
 						roles: tenant.roles,
 						permissions: tenant.permissions,
 						userEmail,
+						sessionId: tenant.sessionId,
 					})
 					yield* recordHttpAudit("cli_session.approved", {
 						metadata: { deviceName: pending.deviceName, roles: [...tenant.roles] },
@@ -164,6 +165,7 @@ export const HttpAuthSessionLive = HttpApiBuilder.group(MapleApi, "authSession",
 						roles: tenant.roles,
 						permissions: tenant.permissions,
 						userEmail,
+						sessionId: tenant.sessionId,
 					})
 					// The redirect's host only: its query can carry the client's state.
 					const redirectHost = Option.liftThrowable(() => new URL(pending.redirectUri).host)()

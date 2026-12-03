@@ -153,6 +153,8 @@ export interface TenantContext {
 		  }
 	/** Which Maple agent ran the chat-engine turn (investigation, code review, ...), so the audit log can name it. */
 	readonly chatMode?: ChatMode
+	/** A self-hosted OIDC session's server-side id (the token's `sid`); unset for every other caller. */
+	readonly sessionId?: string | undefined
 }
 
 /** Who is acting behind an impersonated session, and the session it happened in. */
@@ -173,6 +175,8 @@ export class TenantSchema extends Schema.Class<TenantSchema>("TenantSchema")({
 	// session tokens and legacy full-access keys — those bypass scope checks.
 	scopes: Schema.optional(Schema.Array(Schema.String)),
 	impersonation: Schema.optional(Schema.Struct({ actorId: Schema.String, sessionId: Schema.String })),
+	// A self-hosted OIDC session's id, so credential minting can check that very session is live.
+	sessionId: Schema.optional(Schema.String),
 }) {}
 
 const isPermissionName = Schema.is(PermissionName)

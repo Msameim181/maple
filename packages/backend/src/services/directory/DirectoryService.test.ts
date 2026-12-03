@@ -728,6 +728,32 @@ describe("DirectoryService", () => {
 		)
 	})
 
+	it.effect("root survives an unreachable IdP for one session TTL, then is dropped", () => {
+		const testDb = createTestDb(trackedDbs)
+		const idp = makeIdp()
+		return run(
+			testDb,
+			Effect.gen(function* () {
+				const auth = yield* AuthService
+				yield* signIn("it")
+				yield* createOrg(GLOBEX, "ops@globex.test")
+				// IT is not a member of GLOBEX: only root keeps that session.
+				const { login } = yield* signIn("it", GLOBEX)
+				idp.state.mode = "unavailable"
+
+				yield* TestClock.adjust("31 seconds")
+				const first = yield* auth.refreshSelfHostedSession(login.token)
+				yield* TestClock.adjust("9 minutes")
+				const second = yield* auth.refreshSelfHostedSession(first.token)
+				// Past one TTL since the IdP last confirmed root.
+				yield* TestClock.adjust("1 minute")
+				const exit = yield* Effect.exit(auth.refreshSelfHostedSession(second.token))
+				assert.instanceOf(failureOf(exit), UnauthorizedError)
+			}),
+			idp.layer,
+		)
+	})
+
 	it.effect("an OIDC token without a session id cannot be renewed", () => {
 		const testDb = createTestDb(trackedDbs)
 		return run(
@@ -918,6 +944,33 @@ describe("DirectoryService", () => {
 		)
 	})
 
+	it.effect("a demoted admin's still-valid token cannot approve a CLI login", () => {
+		const testDb = createTestDb(trackedDbs)
+		return run(
+			testDb,
+			Effect.gen(function* () {
+				const directory = yield* DirectoryService
+				const cli = yield* CliDeviceAuthService
+				yield* createOrg(ACME, "alice@acme.test")
+				const alice = yield* signIn("alice")
+				yield* directory.createInvitation(alice.tenant, "bob@acme.test", "org:admin")
+				const bob = yield* signIn("bob")
+				const approveAs = (tenant: TenantContext) =>
+					Effect.flatMap(cli.start("laptop", "127.0.0.1"), (started) =>
+						cli.approve(started.userCode, { ...tenant, userEmail: null }),
+					)
+				// Control: the admin may approve while still an admin.
+				yield* approveAs(bob.tenant)
+
+				yield* directory.updateMember(alice.tenant, bob.tenant.userId, "org:member")
+
+				// The token still says org:admin; pinning it would outlive the demotion.
+				const exit = yield* Effect.exit(approveAs(bob.tenant))
+				assert.instanceOf(failureOf(exit), OrganizationAccessDeniedError)
+			}),
+		)
+	})
+
 	it.effect("a CLI login approved before a removal yields no key", () => {
 		const testDb = createTestDb(trackedDbs)
 		return run(
@@ -976,6 +1029,29 @@ describe("DirectoryService", () => {
 				const started = yield* cli.start("laptop", "127.0.0.1")
 				const exit = yield* Effect.exit(cli.approve(started.userCode, { ...it.tenant, userEmail: null }))
 				assert.instanceOf(failureOf(exit), OrganizationAccessDeniedError)
+			}),
+		)
+	})
+
+	it.effect("IT's signed-out session cannot approve a CLI login while another sign-in is live", () => {
+		const testDb = createTestDb(trackedDbs)
+		return run(
+			testDb,
+			Effect.gen(function* () {
+				const directory = yield* DirectoryService
+				const cli = yield* CliDeviceAuthService
+				const ended = yield* signIn("it")
+				const live = yield* signIn("it")
+				yield* directory.logout(ended.login.token)
+				const approveAs = (tenant: TenantContext) =>
+					Effect.flatMap(cli.start("laptop", "127.0.0.1"), (started) =>
+						cli.approve(started.userCode, { ...tenant, userEmail: null }),
+					)
+
+				const exit = yield* Effect.exit(approveAs(ended.tenant))
+				assert.instanceOf(failureOf(exit), OrganizationAccessDeniedError)
+				// Control: the sign-in that is still live may approve.
+				yield* approveAs(live.tenant)
 			}),
 		)
 	})

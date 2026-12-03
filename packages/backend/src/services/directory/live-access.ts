@@ -37,8 +37,10 @@ export const activeMembership = (db: MapleDb, orgId: OrgId, userId: UserId) =>
 /**
  * Whether a self-hosted directory identity still has the access a (possibly older) token claims,
  * read live rather than from the token: anything that mints a long-lived credential from a session
- * (CLI keys, MCP grants) asks this first. Members must still belong to the org; IT (root) must
- * still hold a live sign-in; the root-password operator has no directory row and always passes.
+ * (CLI keys, MCP grants) asks this first. Members must still belong to the org with the role the
+ * token names (a demoted admin's token must not pin admin); IT (root) must still hold that very
+ * sign-in when the token names one, else any live one; the root-password operator has no directory
+ * row and always passes.
  */
 export const directoryAccessIsLive = (
 	db: MapleDb,
@@ -46,6 +48,8 @@ export const directoryAccessIsLive = (
 		readonly orgId: OrgId
 		readonly userId: UserId
 		readonly roles: ReadonlyArray<string>
+		/** The token's `sid`: when set, root passes only while that session is live. */
+		readonly sessionId?: string | undefined
 	},
 ) =>
 	Effect.gen(function* () {
@@ -55,11 +59,16 @@ export const directoryAccessIsLive = (
 			const [session] = yield* db.run(
 				PG.from(DirectorySessions)
 					.select("id")
-					.where(($) => [$.userId.eq(access.userId), $.revokedAt.isNull(), $.expiresAt.gt(nowMs)])
+					.where(($) => [
+						$.userId.eq(access.userId),
+						$.revokedAt.isNull(),
+						$.expiresAt.gt(nowMs),
+						...(access.sessionId === undefined ? [] : [$.id.eq(access.sessionId)]),
+					])
 					.limit(1),
 			)
 			return session !== undefined
 		}
 		const membership = yield* activeMembership(db, access.orgId, access.userId)
-		return Option.isSome(membership)
+		return Option.exists(membership, (member) => access.roles.includes(member.role))
 	})
