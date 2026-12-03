@@ -457,3 +457,28 @@ describe("migration 0045: TTL eviction drops whole parts", () => {
 		expect(kinds.indexOf("ttl")).toBe(kinds.lastIndexOf("setting") + 1)
 	})
 })
+
+// A fresh database gets the latest snapshot as migration 1, then every later migration
+// replays over it. Statements that need a table only an older snapshot had fail there.
+describe("migrations replayed over the latest snapshot", () => {
+	const created = new Set(
+		Arr.flatMap([...latestSnapshotStatements, ...Arr.flatMap(migrations, (m) => m.statements)], (stmt) =>
+			typeof stmt === "string"
+				? Arr.fromNullishOr(firstGroup(/^CREATE TABLE IF NOT EXISTS (\w+)/)(stmt))
+				: [],
+		),
+	)
+
+	it("only ALTERs or writes into tables the snapshot or a migration creates", () => {
+		const unknown = Arr.flatMap(migrations, (m) =>
+			Arr.flatMap(m.statements, (stmt) => {
+				if (typeof stmt !== "string") return []
+				const table =
+					firstGroup(/^ALTER TABLE (\w+)/)(stmt) ??
+					firstGroup(/^CREATE MATERIALIZED VIEW IF NOT EXISTS \w+ TO (\w+)/)(stmt)
+				return table === undefined || created.has(table) ? [] : [`m${m.version}: ${table}`]
+			}),
+		)
+		expect(unknown).toEqual([])
+	})
+})

@@ -262,7 +262,13 @@ const toCachedChSettings = (row: CachedSettingsRow): CachedChSettings => ({
 
 const decodeIsoDateTimeStringSync = Schema.decodeUnknownSync(IsoDateTimeString)
 
-const SkippedEntries = Schema.Array(Schema.Struct({ id: Schema.String, reason: Schema.String }))
+const SkippedEntries = Schema.Array(
+	Schema.Struct({
+		id: Schema.String,
+		reason: Schema.String,
+		unavailable: Schema.optionalKey(Schema.Boolean),
+	}),
+)
 const decodeSkippedEntriesOption = Schema.decodeUnknownOption(SkippedEntries)
 
 /**
@@ -275,7 +281,7 @@ const decodeSkippedEntriesOption = Schema.decodeUnknownOption(SkippedEntries)
  */
 export const decodeSkippedEntries = (
 	value: unknown,
-): ReadonlyArray<{ readonly id: string; readonly reason: string }> =>
+): ReadonlyArray<{ readonly id: string; readonly reason: string; readonly unavailable?: boolean }> =>
 	Option.getOrElse(decodeSkippedEntriesOption(value), () => [])
 
 export interface OrgClickHouseSettingsServiceApi {

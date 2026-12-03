@@ -114,6 +114,24 @@ describe("computeSchemaDiff", () => {
 		])
 	})
 
+	it("does not flag the optional search columns as extra", () => {
+		const desired: DesiredSchema = {
+			tables: [desiredTable("traces", [["OrgId", "LowCardinality(String)"]])],
+		}
+		const result = computeSchemaDiff(
+			desired,
+			actualMap(
+				actualTable("traces", [
+					["OrgId", "LowCardinality(String)"],
+					["ResourceAttributeItems", "Array(String)"],
+					["ScopeAttributeItems", "Array(String)"],
+					["SpanAttributeItems", "Array(String)"],
+				]),
+			),
+		)
+		expect(result).toEqual([{ status: "up_to_date", name: "traces", kind: "table" }])
+	})
+
 	it("flags type mismatches", () => {
 		const desired: DesiredSchema = {
 			tables: [desiredTable("logs", [["Timestamp", "DateTime64(3)"]])],

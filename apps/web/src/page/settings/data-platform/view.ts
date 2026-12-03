@@ -466,6 +466,9 @@ const schemaDiff = (h: H, model: Model, diff: OrgClickHouseSchemaDiffResponse): 
 const applyRunStatus = (h: H, status: OrgClickHouseApplySchemaStatus | null): ReadonlyArray<Html> => {
 	if (status === null) return []
 	const isRunning = status.status === "queued" || status.status === "running"
+	// A step the server's version cannot run is not a failure: re-applying will not change it.
+	const unavailable = Arr.filter(status.skipped, (item) => item.unavailable === true)
+	const failed = Arr.filter(status.skipped, (item) => item.unavailable !== true)
 	const steps =
 		status.stepsTotal !== null && status.stepsDone !== null
 			? ` (${status.stepsDone}/${status.stepsTotal})`
@@ -492,7 +495,7 @@ const applyRunStatus = (h: H, status: OrgClickHouseApplySchemaStatus | null): Re
 					),
 				]
 			: []),
-		...(!isRunning && status.skipped.length > 0
+		...(!isRunning && failed.length > 0
 			? [
 					vstack(h, { gap: "1.5", className: "border-b px-4 py-3 text-xs" }, [
 						h.p(
@@ -500,29 +503,38 @@ const applyRunStatus = (h: H, status: OrgClickHouseApplySchemaStatus | null): Re
 							[
 								"The last apply skipped",
 								" ",
-								status.skipped.length === 1 ? "one step" : `${status.skipped.length} steps`,
+								failed.length === 1 ? "one step" : `${failed.length} steps`,
 								". Apply again once the cause is fixed.",
 							],
 						),
-						vstack(
-							h,
-							{ gap: "1", as: "ul" },
-							Arr.map(status.skipped, (item) =>
-								h.li(
-									[h.Key(item.id), h.Class("text-muted-foreground")],
-									[
-										typography(h, { tone: "foreground", mono: true }, [item.id]),
-										": ",
-										item.reason,
-									],
-								),
-							),
-						),
+						skippedList(h, failed),
+					]),
+				]
+			: []),
+		...(!isRunning && unavailable.length > 0
+			? [
+					vstack(h, { gap: "1.5", className: "border-b px-4 py-3 text-xs" }, [
+						typography(h, { tone: "muted" }, [
+							"Not available on this ClickHouse version, nothing to fix:",
+						]),
+						skippedList(h, unavailable),
 					]),
 				]
 			: []),
 	]
 }
+
+const skippedList = (h: H, items: OrgClickHouseApplySchemaStatus["skipped"]): Html =>
+	vstack(
+		h,
+		{ gap: "1", as: "ul" },
+		Arr.map(items, (item) =>
+			h.li(
+				[h.Key(item.id), h.Class("text-muted-foreground")],
+				[typography(h, { tone: "foreground", mono: true }, [item.id]), ": ", item.reason],
+			),
+		),
+	)
 
 const planList = (h: H, plan: ReturnType<typeof schemaApplyPlan>): Html => {
 	const groups = Arr.filter(

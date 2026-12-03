@@ -197,6 +197,15 @@ describe("decodeSkippedEntries", () => {
 		])
 	})
 
+	it("keeps the mark on a step the server's ClickHouse version cannot run", () => {
+		// The UI reads the mark to show the step as unavailable instead of asking for a re-apply.
+		expect(
+			decodeSkippedEntries([
+				{ id: "search_text_v1", reason: "requires ClickHouse 26.2.0+", unavailable: true },
+			]),
+		).toEqual([{ id: "search_text_v1", reason: "requires ClickHouse 26.2.0+", unavailable: true }])
+	})
+
 	it("reads unrecognised or absent jsonb shapes as no skips", () => {
 		expect(decodeSkippedEntries(null)).toEqual([])
 		expect(decodeSkippedEntries(undefined)).toEqual([])

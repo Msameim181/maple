@@ -186,6 +186,8 @@ export class OrgClickHouseApplySchemaStatus extends Schema.Class<OrgClickHouseAp
 		Schema.Struct({
 			id: Schema.String,
 			reason: Schema.String,
+			/** The server's ClickHouse version cannot run this optional step; a re-apply will not help. */
+			unavailable: Schema.optionalKey(Schema.Boolean),
 		}),
 	),
 	errorMessage: Schema.NullOr(Schema.String),
