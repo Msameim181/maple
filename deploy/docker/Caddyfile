@@ -47,7 +47,7 @@
 	}
 }
 
-# Public status pages (/s/<slug>).
+# Public status pages (/s/<org key>/<slug>).
 {$STATUS_HOST} {
 	reverse_proxy maple:8706
 }

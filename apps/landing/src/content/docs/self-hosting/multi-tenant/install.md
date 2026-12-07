@@ -182,7 +182,7 @@ A new organization answers `503` for about a minute (exporters retry). Unknown k
 
 ## 13. Status page and uptime monitor
 
-1. Open **Status pages**, create a page and publish it. Its public link is `https://status.maple.example.com/s/<slug>`.
+1. Open **Status pages**, create a page and publish it. Its public link is `https://status.maple.example.com/s/<org key>/<slug>`.
 2. Open **Uptime**, add a monitor for a public HTTPS URL. It starts as `pending` and goes `up` after the scraper's first check.
 
 How this works, and why internal targets stay pending, is in [Status pages and uptime](/docs/self-hosting/multi-tenant/status-and-uptime).

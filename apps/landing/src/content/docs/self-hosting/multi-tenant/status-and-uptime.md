@@ -11,7 +11,7 @@ order: 7
 The `status` Worker runs inside the `maple` container and listens on port 8706. Caddy serves it on `STATUS_HOST` (for example `status.maple.example.com`).
 
 1. An `engineer` or above creates a status page in the dashboard and publishes it.
-2. The published page is available at `https://STATUS_HOST/s/<slug>`.
+2. The published page is available at `https://STATUS_HOST/s/<org key>/<slug>`. Copy the link from the dashboard. The `<org key>` part is 12 hex characters. `https://STATUS_HOST/` itself answers "Status page not found".
 3. The dashboard builds the link to the public page from `STATUS_HOST`. The web build gets it as `PUBLIC_STATUS_URL` and the `maple` service gets it as `MAPLE_STATUS_PAGE_BASE_URL` (`https://${STATUS_HOST}`).
 
 Because the status URL is baked into the dashboard at build time, changing `STATUS_HOST` needs a rebuild: `docker compose build caddy maple && docker compose up -d`.

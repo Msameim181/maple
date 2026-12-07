@@ -68,7 +68,7 @@ Private and internal targets are refused by design.
 
 **Cause:** the web build was made without `STATUS_HOST`, so `PUBLIC_STATUS_URL` was empty.
 
-**Fix:** set `STATUS_HOST` in `.env`, create the DNS record, then `docker compose build caddy && docker compose up -d`. Check `https://STATUS_HOST/s/<slug>` directly.
+**Fix:** set `STATUS_HOST` in `.env`, create the DNS record, then `docker compose build caddy && docker compose up -d`. Check `https://STATUS_HOST/s/<org key>/<slug>` directly.
 
 ## Keycloak admin 404 behind Caddy
 
