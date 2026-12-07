@@ -7,7 +7,7 @@ import {
 	makeSnapshot,
 } from "@maple/status-page/fixtures"
 import { beforeEach, describe, expect, it } from "vitest"
-import { sharedHostMatcher } from "./handler"
+import { sharedHostMatcher, statusHostOf } from "./handler"
 import { CACHE_FRESH_MS, cacheKey } from "./snapshot"
 import {
 	type FakeStorage,
@@ -756,5 +756,19 @@ describe("sharedHostMatcher", () => {
 		["evil-status.maple.dev", false],
 	])("treats %s as shared: %s", (hostname, shared) => {
 		expect(isShared(hostname)).toBe(shared)
+	})
+})
+
+describe("statusHostOf", () => {
+	// A self-hosted stage has no status domain; its status URL must still serve /s/<org key>/<slug>.
+	it("makes the host of a configured status URL shared", () => {
+		const isShared = sharedHostMatcher(statusHostOf(undefined, "https://Status.Example.org:8443"))
+		expect(isShared("status.example.org")).toBe(true)
+		expect(isShared("other.example.org")).toBe(false)
+	})
+
+	it("prefers the stage's status domain, and has no host without either", () => {
+		expect(statusHostOf("status.maple.dev", "https://elsewhere.example.org")).toBe("status.maple.dev")
+		expect(statusHostOf(undefined, "")).toBe(null)
 	})
 })

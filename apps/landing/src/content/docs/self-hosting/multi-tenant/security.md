@@ -16,7 +16,7 @@ Only ports 80 and 443 (Caddy) are public. Every other service is on the private 
 | `SYNC_HOST` | Everyone | Live sync. Each shape request is authenticated by `electric-sync` with the session token |
 | `AUTH_HOST` | Everyone | Keycloak sign-in. `/admin*` and `/realms/master*` are blocked (404) |
 | `INGEST_HOST` | Everyone | OTLP. Unknown ingest keys get `401` |
-| `STATUS_HOST` | Everyone | Public status pages only (`/s/<slug>`) |
+| `STATUS_HOST` | Everyone | Public status pages only (`/s/<org key>/<slug>`) |
 
 ### Blocked paths
 

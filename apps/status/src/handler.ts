@@ -39,6 +39,10 @@ const ADDRESS_PATH = /^\/s\/([0-9a-f]{12})\/([a-z0-9][a-z0-9-]{1,46}[a-z0-9])(\/
 /** `/s/<slug>[/<rest>]`: an address from before slugs were per org, redirected to the page's current one. */
 const LEGACY_SLUG_PATH = /^\/s\/([a-z0-9][a-z0-9-]{1,46}[a-z0-9])(\/.*)?$/u
 
+/** The status domain's hostname: the stage's, else the configured status URL's (self-host has no stage domain). */
+export const statusHostOf = (domain: string | undefined, statusUrl: string): string | null =>
+	domain ?? (URL.canParse(statusUrl) ? new URL(statusUrl).hostname : null)
+
 /**
  * Whether a hostname is one of Maple's own for this Worker: its status domain, workers.dev, or a
  * local dev name. Only these serve `/s/<org key>/<slug>`; any other host is a custom domain.

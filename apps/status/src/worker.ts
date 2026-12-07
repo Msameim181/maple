@@ -19,7 +19,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare"
 import { Clock, Effect } from "effect"
 import * as SecureRandom from "effect/crypto/SecureRandom"
 import { FetchHttpClient, HttpClient, HttpServerRequest, HttpServerResponse } from "effect/http"
-import { handleRequest, sharedHostMatcher } from "./handler"
+import { handleRequest, sharedHostMatcher, statusHostOf } from "./handler"
 import { nativeOgImage } from "./og-image"
 import { nativeStorage } from "./storage"
 
@@ -28,13 +28,14 @@ const props = Effect.gen(function* () {
 	if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url }
 	const stack = yield* MapleStack
 	const env = yield* resolveWorkerEnv("status", selfObservabilityEnv(stack.stage, stack.region))
+	const statusHost = statusHostOf(stack.domains.status, stack.urls.status)
 	return {
 		main: import.meta.url,
 		...mapleWorkerProps("status", stack),
 		// The status domain serves `/s/<org key>/<slug>`; every other host but workers.dev is a custom domain.
 		env: {
 			...env,
-			...(stack.domains.status === undefined ? undefined : { MAPLE_STATUS_HOST: stack.domains.status }),
+			...(statusHost === null ? undefined : { MAPLE_STATUS_HOST: statusHost }),
 		},
 		// Pages are served at `/s/<org key>/<slug>`; prd and previews on their status domain, dev stages on workers.dev.
 		domain: stack.domains.status,
