@@ -14,6 +14,12 @@ done
 DATABASE_URL="$MAPLE_PG_URL" bun -e 'await Bun.sql`UPDATE org_clickhouse_schema_apply_runs SET status = ${"failed"}, error_message = ${"Interrupted by a restart; apply the schema again."}, updated_at = now() WHERE status IN (${"queued"}, ${"running"})`' \
 	|| echo "[start] could not reset interrupted schema applies" >&2
 
+# GitHub App private key: the PEM file in deploy/docker/secrets/, one line so the env keeps it intact.
+if [ -s /run/maple-secrets/github-app.pem ]; then
+	GITHUB_APP_PRIVATE_KEY=$(tr -s '\n' ' ' < /run/maple-secrets/github-app.pem)
+	export GITHUB_APP_PRIVATE_KEY
+fi
+
 bun deploy/docker/runner/mail-bridge.ts &
 
 # Under Bun, like upstream's `bun dev`: Node cannot import the status Worker's .ttf fonts.

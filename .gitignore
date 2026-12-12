@@ -87,3 +87,6 @@ scripts/seed-demo/.last-seed.json
 
 # Output of `bun run --cwd apps/landing screenshots:thread`
 /feature-thread/
+
+# self-host secret files (GitHub App private key)
+deploy/docker/secrets/

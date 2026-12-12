@@ -145,8 +145,16 @@ services:
       SMTP_URL: ${SMTP_URL}
       SMTP_INSECURE: ${SMTP_INSECURE:-0} # 1 = allow a plain (no TLS) SMTP server, e.g. an internal relay
       SMTP_FROM: ${EMAIL_FROM}
+      # GitHub integration (optional; docs/github-app-setup.md). The private key is the file
+      # secrets/github-app.pem next to .env, read by runner/start.sh.
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+      GITHUB_APP_WEBHOOK_SECRET: ${GITHUB_APP_WEBHOOK_SECRET:-}
     volumes:
       - maple-state:/app/.alchemy
+      - ./secrets:/run/maple-secrets:ro
     depends_on:
       postgres: { condition: service_healthy }
       clickhouse: { condition: service_healthy }
