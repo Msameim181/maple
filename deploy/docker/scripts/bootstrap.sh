@@ -33,7 +33,18 @@ if [ -n "${SMTP_URL:-}" ]; then
 	scheme=${SMTP_URL%%://*}; rest=${SMTP_URL#*://}
 	creds=""; case "$rest" in *@*) creds=${rest%@*}; rest=${rest##*@};; esac
 	host=${rest%%:*}; port=${rest##*:}; [ "$port" = "$rest" ] && port=$([ "$scheme" = smtps ] && echo 465 || echo 587)
-	user=${creds%%:*}; pass=${creds#*:}
+	# The URL carries the user and password percent-encoded ("@" is %40); Keycloak needs them plain.
+	urldecode() {
+		s=$1; out=""
+		while [ -n "$s" ]; do
+			case $s in
+			%[0-9A-Fa-f][0-9A-Fa-f]*) h=${s#%}; h=${h%"${h#??}"}; out="$out$(printf "\\$(printf %03o "0x$h")")"; s=${s#%??} ;;
+			*) out="$out${s%"${s#?}"}"; s=${s#?} ;;
+			esac
+		done
+		printf %s "$out"
+	}
+	user=$(urldecode "${creds%%:*}"); pass=$(urldecode "${creds#*:}")
 	ssl=$([ "$scheme" = smtps ] && echo true || echo false)
 	starttls=$([ "$scheme" = smtps ] && echo false || echo true)
 	kc update realms/maple -s "smtpServer.host=$host" -s "smtpServer.port=$port" \
