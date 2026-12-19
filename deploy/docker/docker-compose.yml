@@ -23,6 +23,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -U maple -d maple"]
       interval: 5s
       retries: 20
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    cpus: ${POSTGRES_CPUS:-2}
     restart: unless-stopped
 
   electric:
@@ -33,6 +35,8 @@ services:
       ELECTRIC_MANUAL_TABLE_PUBLISHING: "true"
     depends_on:
       postgres: { condition: service_healthy }
+    mem_limit: ${ELECTRIC_MEM_LIMIT:-1g}
+    cpus: ${ELECTRIC_CPUS:-2}
     restart: unless-stopped
 
   clickhouse:
@@ -50,6 +54,10 @@ services:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
       interval: 5s
       retries: 30
+    # ClickHouse sizes its own memory ceiling from this cgroup limit (90% of it), so heavy queries
+    # fail with a memory error instead of the container being OOM-killed.
+    mem_limit: ${CLICKHOUSE_MEM_LIMIT:-6g}
+    cpus: ${CLICKHOUSE_CPUS:-6}
     restart: unless-stopped
 
   keycloak:
@@ -71,6 +79,8 @@ services:
       - ./keycloak/themes/maple:/opt/keycloak/themes/maple:ro
     depends_on:
       postgres: { condition: service_healthy }
+    mem_limit: ${KEYCLOAK_MEM_LIMIT:-1536m}
+    cpus: ${KEYCLOAK_CPUS:-2}
     restart: unless-stopped
 
   ingest:
@@ -97,6 +107,8 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       clickhouse: { condition: service_healthy }
+    mem_limit: ${INGEST_MEM_LIMIT:-1g}
+    cpus: ${INGEST_CPUS:-2}
     restart: unless-stopped
 
   maple:
@@ -159,6 +171,8 @@ services:
       postgres: { condition: service_healthy }
       clickhouse: { condition: service_healthy }
       electric: { condition: service_started }
+    mem_limit: ${MAPLE_MEM_LIMIT:-8g}
+    cpus: ${MAPLE_CPUS:-4}
     restart: unless-stopped
 
   # Runs the uptime monitors and scrape targets. Reaches the API on the compose network, never
@@ -174,6 +188,8 @@ services:
       SD_INTERNAL_TOKEN: ${SD_INTERNAL_TOKEN}
       MAPLE_RETENTION_SWEEP_MINUTES: ${MAPLE_RETENTION_SWEEP_MINUTES:-60}
     depends_on: [maple, ingest]
+    mem_limit: ${SCRAPER_MEM_LIMIT:-512m}
+    cpus: ${SCRAPER_CPUS:-1}
     restart: unless-stopped
 
   caddy:
@@ -201,6 +217,8 @@ services:
     volumes:
       - caddy-data:/data
     depends_on: [maple, keycloak, ingest]
+    mem_limit: ${CADDY_MEM_LIMIT:-256m}
+    cpus: ${CADDY_CPUS:-1}
     restart: unless-stopped
 
 volumes:
