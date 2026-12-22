@@ -408,6 +408,7 @@ const AlertDestinationPublicConfig = Schema.Struct({
 	chatConnector: Schema.optionalKey(ChatConnectorId),
 	chatWorkspaceId: Schema.optionalKey(ChatWorkspaceId),
 	linearTeamId: Schema.optionalKey(Schema.String),
+	telegramThreadId: Schema.optionalKey(Schema.Number),
 })
 const decodeDestinationPublicConfig = Schema.decodeUnknownOption(AlertDestinationPublicConfig)
 
@@ -457,6 +458,9 @@ const destinationDocument = (
 		...(publicConfig.linearTeamId === undefined
 			? undefined
 			: { linearTeamId: publicConfig.linearTeamId }),
+		...(publicConfig.telegramThreadId === undefined
+			? undefined
+			: { telegramThreadId: publicConfig.telegramThreadId }),
 		lastTestedAt: row.last_tested_at,
 		lastTestError: row.last_test_error,
 		disabledAt: row.disabled_at,

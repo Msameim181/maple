@@ -19,6 +19,7 @@ import {
 	defaultDestinationForm,
 	destinationToFormState,
 	MAX_EMAIL_MEMBER_RECIPIENTS,
+	parseThreadId,
 	suggestedDestinationName,
 } from "@maple/web-data/alerts/form-utils"
 import { displayError } from "@maple/web-data/lib/error-messages"
@@ -273,6 +274,7 @@ export const isFormReady = (form: DestinationForm, isEditing: boolean): boolean 
 		case "telegram":
 			return (
 				Str.trim(form.telegramChatId).length > 0 &&
+				(Str.trim(form.telegramThreadId).length === 0 || parseThreadId(form.telegramThreadId) !== null) &&
 				(isEditing || Str.trim(form.telegramBotToken).length > 0)
 			)
 		case "pagerduty":

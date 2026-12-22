@@ -42,6 +42,8 @@ const NonEmptyString = Schema.String.pipe(Schema.check(Schema.isMinLength(1), Sc
 
 const OptionalNonEmptyString = Schema.optionalKey(NonEmptyString)
 
+const PositiveIntField = Schema.Number.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThan(0)))
+
 /**
  * Recipients are workspace members, referenced by user id. The server resolves
  * each id to the member's email via the auth provider at save time, so API
@@ -117,6 +119,11 @@ export const V2AlertDestination = Schema.Struct({
 	linear_team_id: Schema.optionalKey(
 		Schema.String.annotate({
 			description: "For a `linear` destination, the Linear team it opens issues in. Absent otherwise.",
+		}),
+	),
+	telegram_message_thread_id: Schema.optionalKey(
+		PositiveIntField.annotate({
+			description: "For a `telegram` destination, the topic it posts into. Absent when it posts to the chat itself.",
 		}),
 	),
 	last_tested_at: Schema.NullOr(Timestamp).annotate({
@@ -204,6 +211,13 @@ const V2TelegramDestinationCreateParams = Schema.Struct({
 			"The target chat: a numeric id such as `-1001234567890`, or an `@channelusername`. The bot must be a member of the chat.",
 		examples: ["-1001234567890"],
 	}),
+	message_thread_id: Schema.optionalKey(
+		PositiveIntField.annotate({
+			description:
+				"Post into one topic of a group with topics enabled: the topic's thread id (the number in a topic link, `t.me/c/<chat>/<thread>`). Omit to post to the chat itself (the General topic).",
+			examples: [42],
+		}),
+	),
 	enabled: enabledField,
 }).annotate({ identifier: "AlertDestinationCreateTelegram", title: "Telegram destination" })
 
@@ -332,6 +346,11 @@ export const V2AlertDestinationUpdateParams = Schema.Union([
 		name: optionalNameField,
 		bot_token: Schema.optionalKey(Schema.String),
 		chat_id: Schema.optionalKey(Schema.String),
+		message_thread_id: Schema.optionalKey(
+			Schema.NullOr(PositiveIntField).annotate({
+				description: "Set the topic thread id, or `null` to post to the chat itself again. Omit to keep it.",
+			}),
+		),
 		enabled: Schema.optionalKey(Schema.Boolean),
 	}).annotate({ identifier: "AlertDestinationUpdateTelegram", title: "Telegram destination update" }),
 	Schema.Struct({

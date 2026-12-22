@@ -637,6 +637,17 @@ const telegramFields = (h: H, model: Model, isEditing: boolean): ReadonlyArray<H
 					h.strong([], ["Detect chats"]),
 					", or enter the id by hand. Maple checks the bot can reach it when you save.",
 				]),
+				textInput(h, model, {
+					name: "telegram-topic",
+					field: "telegramThreadId",
+					placeholder: "Topic ID (optional), e.g. 42",
+					className: typographyClass({ size: "xs", mono: true }),
+				}),
+				typography(h, { size: "2xs", tone: "muted", as: "p" }, [
+					"For a group with topics: the number in a topic's link (t.me/c/<chat>/",
+					h.strong([], ["<topic>"]),
+					"). Leave empty to post to the General topic.",
+				]),
 			],
 		),
 	]

@@ -27,6 +27,7 @@ import {
 	formThresholdToDomain,
 	formatSignalValue,
 	normalizeRuleQueryDraft,
+	parseThreadId,
 	pickDefaultDestination,
 	suggestedDestinationName,
 	rawSqlHasValueColumn,
@@ -240,7 +241,36 @@ describe("telegram destination params", () => {
 			enabled: true,
 			name: "Renamed",
 			chat_id: "-1001234567890",
+			message_thread_id: null,
 		})
+	})
+
+	it("posts into a topic when one is given, and clears it when the field is emptied", () => {
+		const base = {
+			...defaultDestinationForm("telegram"),
+			name: "Topic",
+			telegramBotToken: "123456789:AAtoken",
+			telegramChatId: "-1001234567890",
+		}
+		expect(buildDestinationCreateParamsV2({ ...base, telegramThreadId: " 42 " })).toMatchObject({
+			message_thread_id: 42,
+		})
+		expect(buildDestinationCreateParamsV2({ ...base, telegramThreadId: "" })).not.toHaveProperty(
+			"message_thread_id",
+		)
+		expect(buildDestinationUpdateParamsV2({ ...base, telegramThreadId: "7" })).toMatchObject({
+			message_thread_id: 7,
+		})
+		expect(buildDestinationUpdateParamsV2({ ...base, telegramThreadId: "" })).toMatchObject({
+			message_thread_id: null,
+		})
+	})
+
+	it("treats a non-numeric topic id as none", () => {
+		expect(parseThreadId("abc")).toBeNull()
+		expect(parseThreadId("0")).toBeNull()
+		expect(parseThreadId("-5")).toBeNull()
+		expect(parseThreadId("12")).toBe(12)
 	})
 })
 

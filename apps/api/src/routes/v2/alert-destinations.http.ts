@@ -39,6 +39,7 @@ const toV2Destination = (doc: AlertDestinationDocument): V2AlertDestination => (
 	...(doc.chatConnector === undefined ? undefined : { chat_connector: doc.chatConnector }),
 	...(doc.chatWorkspaceId === undefined ? undefined : { chat_workspace_id: doc.chatWorkspaceId }),
 	...(doc.linearTeamId === undefined ? undefined : { linear_team_id: doc.linearTeamId }),
+	...(doc.telegramThreadId === undefined ? undefined : { telegram_message_thread_id: doc.telegramThreadId }),
 	last_tested_at: doc.lastTestedAt,
 	last_test_error: doc.lastTestError,
 	created_at: doc.createdAt,
@@ -82,6 +83,7 @@ const toCreateRequest = (params: V2AlertDestinationCreateParams) => {
 				name: params.name,
 				botToken: params.bot_token,
 				chatId: params.chat_id,
+				...(params.message_thread_id !== undefined ? { messageThreadId: params.message_thread_id } : undefined),
 				...(params.enabled !== undefined ? { enabled: params.enabled } : undefined),
 			})
 		case "google-chat":
@@ -166,6 +168,9 @@ const toUpdateRequest = (params: V2AlertDestinationUpdateParams): AlertDestinati
 				...shared,
 				...(params.bot_token !== undefined ? { botToken: params.bot_token } : undefined),
 				...(params.chat_id !== undefined ? { chatId: params.chat_id } : undefined),
+				...(params.message_thread_id !== undefined
+					? { messageThreadId: params.message_thread_id }
+					: undefined),
 			}
 		case "google-chat":
 			return {
@@ -230,7 +235,7 @@ export const destinationAuditDiff = auditDiff({
 	writeOnly: ["integration_key", "signing_secret", "url", "webhook_url", "bot_token", "token"],
 	// Provider-side handles. Not secret, but not readable back off the document
 	// either — recorded as touched so the change is not invisible.
-	opaque: ["channel_id", "channel_name", "chat_id", "workspace_id", "team_id", "alert_source_config_id"],
+	opaque: ["channel_id", "channel_name", "chat_id", "message_thread_id", "workspace_id", "team_id", "alert_source_config_id"],
 })
 
 export const HttpV2AlertDestinationsLive = HttpApiBuilder.group(MapleApiV2, "alertDestinations", (handlers) =>

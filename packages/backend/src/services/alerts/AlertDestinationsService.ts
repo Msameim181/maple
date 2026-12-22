@@ -207,7 +207,8 @@ const validateIncidentIoAlertSourceId = (id: string): Effect.Effect<void, AlertV
 			)
 
 /** A chat id is not a secret, but it is also not a name — label it as what it is. */
-const telegramSummary = (chatId: string) => `Chat ${Str.trim(chatId)}`
+const telegramSummary = (chatId: string, threadId?: number) =>
+	threadId === undefined ? `Chat ${Str.trim(chatId)}` : `Chat ${Str.trim(chatId)} · topic ${threadId}`
 
 /**
  * The workspace's name is the summary, and the connector rides in the public config so the
@@ -236,7 +237,11 @@ const buildPublicConfig = (
 			// browser, so nothing secret may appear here. It rides in
 			// `channelLabel` as well as the summary so the edit form can prefill it
 			// — without that, renaming a destination would demand retyping the id.
-			telegram: (r) => ({ summary: telegramSummary(r.chatId), channelLabel: Str.trim(r.chatId) }),
+			telegram: (r) => ({
+				summary: telegramSummary(r.chatId, r.messageThreadId),
+				channelLabel: Str.trim(r.chatId),
+				...(r.messageThreadId === undefined ? undefined : { telegramThreadId: r.messageThreadId }),
+			}),
 			"google-chat": (r) => ({ summary: googleChatSummary(r.webhookUrl), channelLabel: null }),
 			"microsoft-teams": (r) => ({ summary: teamsSummary(r.webhookUrl), channelLabel: null }),
 			// The config id is not a secret; it rides in `channelLabel` so an edit can prefill it.
@@ -263,6 +268,7 @@ const buildSecretConfig = (
 				type: "telegram" as const,
 				botToken: Str.trim(r.botToken),
 				chatId: Str.trim(r.chatId),
+				...(r.messageThreadId === undefined ? undefined : { messageThreadId: r.messageThreadId }),
 			}),
 			"google-chat": (r) => ({ type: "google-chat" as const, webhookUrl: Str.trim(r.webhookUrl) }),
 			"microsoft-teams": (r) => ({
@@ -313,6 +319,9 @@ const destinationDocumentFromRow = (
 		...(publicConfig.linearTeamId === undefined
 			? undefined
 			: { linearTeamId: publicConfig.linearTeamId }),
+		...(publicConfig.telegramThreadId === undefined
+			? undefined
+			: { telegramThreadId: publicConfig.telegramThreadId }),
 		lastTestedAt: row.lastTestedAt == null ? null : isoFromMs(row.lastTestedAt),
 		lastTestError: row.lastTestError,
 		consecutiveFailures: row.consecutiveFailures,
@@ -824,18 +833,24 @@ export class AlertDestinationsService extends Context.Service<
 						const previous =
 							hydrated.secretConfig.type === "telegram" ? hydrated.secretConfig : null
 						const nextChatId = normalizeOptionalString(r.chatId)
+						const chatId = nextChatId ?? previous?.chatId ?? ""
+						// `null` clears the topic, an id replaces it, omitted keeps it.
+						const threadId =
+							r.messageThreadId === undefined ? previous?.messageThreadId : (r.messageThreadId ?? undefined)
 						return Effect.succeed({
 							nextPublicConfig: {
 								summary:
-									nextChatId != null
-										? telegramSummary(nextChatId)
+									nextChatId != null || r.messageThreadId !== undefined
+										? telegramSummary(chatId, threadId)
 										: hydrated.publicConfig.summary,
 								channelLabel: nextChatId ?? hydrated.publicConfig.channelLabel,
+								...(threadId === undefined ? undefined : { telegramThreadId: threadId }),
 							} satisfies DestinationPublicConfig,
 							nextSecretConfig: {
 								type: "telegram" as const,
 								botToken: normalizeOptionalString(r.botToken) ?? previous?.botToken ?? "",
-								chatId: nextChatId ?? previous?.chatId ?? "",
+								chatId,
+								...(threadId === undefined ? undefined : { messageThreadId: threadId }),
 							} satisfies DestinationSecretConfig,
 						})
 					},

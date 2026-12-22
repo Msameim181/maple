@@ -386,6 +386,8 @@ export class TelegramAlertDestinationConfig extends Schema.Class<TelegramAlertDe
 	botToken: NonEmptyString,
 	/** Target chat: a numeric id (`-1001234567890`) or an `@channelusername`. */
 	chatId: NonEmptyString,
+	/** Topic (forum thread) of a group with topics enabled; omit to post to the chat's General topic. */
+	messageThreadId: Schema.optionalKey(PositiveInt),
 	enabled: Schema.optionalKey(Schema.Boolean),
 }) {}
 
@@ -600,6 +602,8 @@ export class UpdateTelegramAlertDestinationConfig extends Schema.Class<UpdateTel
 	name: OptionalNonEmptyString,
 	botToken: Schema.optionalKey(Schema.String),
 	chatId: Schema.optionalKey(Schema.String),
+	/** A topic id sets it, `null` clears it (back to General), omitted keeps it. */
+	messageThreadId: Schema.optionalKey(Schema.NullOr(PositiveInt)),
 	enabled: Schema.optionalKey(Schema.Boolean),
 }) {}
 
@@ -713,6 +717,8 @@ export class AlertDestinationDocument extends Schema.Class<AlertDestinationDocum
 	chatWorkspaceId: Schema.optionalKey(ChatWorkspaceId),
 	/** The Linear team a `linear` destination opens issues in; absent otherwise. */
 	linearTeamId: Schema.optionalKey(Schema.String),
+	/** The topic a `telegram` destination posts into; absent when it posts to the chat itself. */
+	telegramThreadId: Schema.optionalKey(PositiveInt),
 	lastTestedAt: Schema.NullOr(IsoDateTimeString),
 	lastTestError: Schema.NullOr(Schema.String),
 	/**
