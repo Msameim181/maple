@@ -3,6 +3,7 @@ export {
 	ClickHouseClient,
 	type Client,
 	type ClientConfig,
+	type InsertOptions,
 	type QueryOptions,
 	type QueryResult,
 	type Row,

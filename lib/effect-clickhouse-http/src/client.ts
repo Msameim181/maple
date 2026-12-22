@@ -47,6 +47,14 @@ export interface QueryOptions {
 	/** `JSONStringsEachRow` returns every value as a string: exact 64-bit numbers without any setting. */
 	readonly format?: "JSONEachRow" | "JSONStringsEachRow"
 }
+export interface InsertOptions {
+	/** A plain table name in the client's database; quoted by the client, never a statement. */
+	readonly table: string
+	/** One JSON object per line (`JSONEachRow`), already encoded by the caller. */
+	readonly ndjson: string
+	readonly queryId?: string
+	readonly settings?: Readonly<Record<string, string | number>>
+}
 export type Row = Record<string, unknown>
 export interface QueryResult {
 	readonly data: ReadonlyArray<Row>
@@ -57,6 +65,8 @@ export interface Client {
 	readonly stream: (options: QueryOptions) => Stream.Stream<Row, ClickHouseError>
 	/** Collects all rows, returning no partial result on any failure. */
 	readonly query: (options: QueryOptions) => Effect.Effect<QueryResult, ClickHouseError>
+	/** Appends the rows to a table over `INSERT … FORMAT JSONEachRow`; fails on any server refusal. */
+	readonly insert: (options: InsertOptions) => Effect.Effect<void, ClickHouseError>
 }
 
 /** A response whose headers have arrived; `rows` is bound to the enclosing request scope. */
@@ -239,7 +249,76 @@ export const make = (
 				(id) => open(options, id),
 			)
 
+		// A write carries its statement and its rows in one body, so no URL parameter can be dropped
+		// by a proxy in front of the server. Unknown fields are skipped and timestamps may be ISO
+		// strings, as the Tinybird Events API accepts them.
+		const insert = (options: InsertOptions): Effect.Effect<void, ClickHouseError> =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const queryId = options.queryId ?? (yield* secureRandom.uuidV4())
+					if (
+						!/^[A-Za-z_][A-Za-z0-9_]*$/.test(options.table) ||
+						!Str.trim(options.ndjson) ||
+						!validSettings(options.settings) ||
+						/[\r\n\0]/.test(queryId)
+					) {
+						return yield* new ClickHouseConfigError({
+							message: "Invalid ClickHouse insert, settings, or query ID",
+						})
+					}
+					const url = new URL(endpoint)
+					url.searchParams.set("database", config.database ?? "default")
+					url.searchParams.set("query_id", queryId)
+					for (const [key, value] of Rec.toEntries({
+						date_time_input_format: "best_effort",
+						input_format_skip_unknown_fields: 1,
+						...config.settings,
+						...options.settings,
+					}))
+						url.searchParams.set(key, String(value))
+					const request = HttpClientRequest.post(url).pipe(
+						HttpClientRequest.setHeaders(extraHeaders),
+						HttpClientRequest.setHeader("authorization", authorization),
+						HttpClientRequest.bodyText(
+							`INSERT INTO \`${options.table}\` FORMAT JSONEachRow\n${options.ndjson}`,
+							"text/plain; charset=utf-8",
+						),
+					)
+					const fetchOptions = yield* Effect.serviceOption(FetchHttpClient.RequestInit)
+					const response = yield* HttpClient.withScope(http)
+						.execute(request)
+						.pipe(
+							Effect.provideService(FetchHttpClient.RequestInit, {
+								...Option.getOrElse(fetchOptions, () => ({})),
+								redirect: "manual",
+							}),
+							Effect.mapError((error) => transportError(error, queryId)),
+						)
+					const id = response.headers["x-clickhouse-query-id"] || queryId
+					if ((response.status >= 300 && response.status < 400) || response.status === 0) {
+						return yield* new ClickHouseRedirectError({
+							status: response.status,
+							queryId: id,
+							message: `ClickHouse redirect responses are not allowed (${response.status})`,
+						})
+					}
+					const exceptionCode = response.headers["x-clickhouse-exception-code"]
+					if (response.status < 200 || response.status >= 300 || exceptionCode !== undefined) {
+						const body = response.stream.pipe(
+							Stream.catchTag("HttpClientError", (error) =>
+								error.reason._tag === "EmptyBodyError"
+									? Stream.empty
+									: Stream.fail(transportError(error, id)),
+							),
+						)
+						const text = yield* errorText(body)
+						return yield* serverError(text, response.status, id, exceptionCode)
+					}
+				}),
+			)
+
 		return {
+			insert,
 			stream: (options) => Stream.unwrap(Effect.map(openWithId(options), (query) => query.rows)),
 			query: (options) =>
 				Effect.scoped(

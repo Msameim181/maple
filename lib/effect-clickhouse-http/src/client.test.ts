@@ -495,3 +495,64 @@ describe("service layer", () => {
 		}),
 	)
 })
+
+describe("insert", () => {
+	it.effect("POSTs the statement and the rows in one body, to the client's database", () => {
+		const requests: Array<{ url: URL; body: string }> = []
+		const request: typeof fetch = async (input, init) => {
+			requests.push({
+				url: new URL(input instanceof Request ? input.url : input),
+				body: await new Response(init?.body).text(),
+			})
+			return response("")
+		}
+		return withFetch(
+			Effect.gen(function* () {
+				const client = yield* make(config)
+				yield* client.insert({ table: "alert_checks", ndjson: '{"OrgId":"a"}\n{"OrgId":"b"}', queryId: "w1" })
+				const sent = requests[0]
+				assert.isDefined(sent)
+				assert.strictEqual(sent.url.searchParams.get("database"), "analytics")
+				assert.strictEqual(sent.url.searchParams.get("query_id"), "w1")
+				assert.strictEqual(sent.url.searchParams.get("input_format_skip_unknown_fields"), "1")
+				assert.strictEqual(
+					sent.body,
+					'INSERT INTO `alert_checks` FORMAT JSONEachRow\n{"OrgId":"a"}\n{"OrgId":"b"}',
+				)
+			}),
+			request,
+		)
+	})
+
+	it.effect("refuses a table name that is not a plain identifier, before any request", () => {
+		let calls = 0
+		const request: typeof fetch = async () => {
+			calls += 1
+			return response("")
+		}
+		return withFetch(
+			Effect.gen(function* () {
+				const client = yield* make(config)
+				const exit = yield* Effect.exit(client.insert({ table: "t`; DROP TABLE x", ndjson: "{}" }))
+				assert.isTrue(Exit.isFailure(exit))
+				assert.strictEqual(calls, 0)
+			}),
+			request,
+		)
+	})
+
+	it.effect("fails with the server's refusal", () =>
+		withFetch(
+			Effect.gen(function* () {
+				const client = yield* make(config)
+				const exit = yield* Effect.exit(client.insert({ table: "alert_checks", ndjson: "{}" }))
+				assert.isTrue(Exit.isFailure(exit))
+				if (Exit.isFailure(exit)) assert.instanceOf(Cause.squash(exit.cause), ClickHouseServerError)
+			}),
+			async () =>
+				response("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)", 403, {
+					"x-clickhouse-exception-code": "497",
+				}),
+		),
+	)
+})

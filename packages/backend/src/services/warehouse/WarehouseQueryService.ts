@@ -210,18 +210,25 @@ const createClickHouseSqlClient = (
 					}),
 				)
 			},
-			insert: () =>
-				// ClickHouse is READ-ONLY for Maple: the managed CLICKHOUSE_URL endpoint is
-				// a query gateway that rejects inserts ("Only SELECT or DESCRIBE queries are
-				// supported. Got: InsertQuery"), and a BYO org override is a read concern.
-				// All ingest goes to Tinybird's Events API (the `ingest` route in
-				// `resolveRoute`), so this must never be reached: fail loudly instead of silently 500'ing.
-				Effect.fail(
-					new WarehouseDriverError({
-						reason: "config",
-						message: "ClickHouse is read-only for Maple — ingest must use Tinybird",
-					}),
-				),
+			// Writes reach a ClickHouse only on the self-hosted route (an org's own database, see
+			// `resolveRoute`): the managed gateway rejects inserts, so the Tinybird route never lands here.
+			insert: (datasource, rows) =>
+				client
+					.insert({
+						table: datasource,
+						ndjson: Arr.join(
+							Arr.map(rows, (row) => encodeEventRow(row)),
+							"\n",
+						),
+					})
+					.pipe(
+						Effect.mapError((error) => {
+							const mapped = clickHouseDriverError(error)
+							return Schema.is(WarehouseDriverError)(mapped)
+								? mapped
+								: new WarehouseDriverError({ reason: "server", message: mapped.message })
+						}),
+					),
 		})),
 	)
 
@@ -717,6 +724,39 @@ export class WarehouseQueryService extends Context.Service<WarehouseQueryService
 				// another. Writes and cross-org reads carry no scope and keep the shared token; vanilla
 				// ClickHouse has no such token.
 				const orgScopedRead = scope?.kind === "tenant" && orgScopedReadsApply(env) ? scope : undefined
+
+				// Self-hosted has no Tinybird: the ingest route (writes, and the reads of the datasources
+				// they fill: alert checks, audit log, cost) is the org's own database, which holds those
+				// tables. Elsewhere a BYO ClickHouse stays a read concern and ingest keeps its pipeline.
+				if (purpose === "ingest" && Option.isSome(env.MAPLE_SELFHOST_CLICKHOUSE_URL)) {
+					const own = yield* orgClickHouseSettings.resolveRuntimeConfig(tenant.orgId).pipe(
+						Effect.catchTag("@maple/http/errors/OrgClickHouseSettingsPersistenceError", (error) =>
+							Effect.fail(
+								new WarehouseUpstreamError({
+									message: `Could not load the org's data connection settings: ${error.message}`,
+									pipeName: label,
+									cause: error,
+								}),
+							),
+						),
+					)
+					if (Option.isSome(own)) {
+						yield* Effect.annotateCurrentSpan("clientSource", "org_override")
+						yield* Effect.annotateCurrentSpan("query.routing", "ingest")
+						yield* Effect.annotateCurrentSpan("db.client", "clickhouse")
+						return {
+							source: "org-byo" as const,
+							config: {
+								kind: "clickhouse" as const,
+								url: own.value.url,
+								username: own.value.user,
+								password: own.value.password,
+								database: own.value.database,
+							},
+							clientCacheKey: `ingest:${tenant.orgId}`,
+						}
+					}
+				}
 
 				if (purpose === "ingest" && orgScopedRead !== undefined) {
 					const jwt = yield* orgReadToken(tenant, label, orgScopedRead.sql)

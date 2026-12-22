@@ -1198,34 +1198,50 @@ describe("WarehouseQueryService.ingest writes through the SQL client", () => {
 	})
 })
 
-describe("createClickHouseSqlClient.insert is disabled (ClickHouse is read-only)", () => {
-	// ClickHouse only serves reads for Maple; ingest goes to Tinybird. The CH
-	// client's insert must fail loudly so it can never silently 500 against the
-	// read-only query gateway ("Only SELECT or DESCRIBE … Got: InsertQuery").
+describe("createClickHouseSqlClient.insert", () => {
 	const chConfig = {
 		kind: "clickhouse" as const,
-		url: "https://ch.example.com",
-		username: "u",
+		url: "http://clickhouse:8123",
+		username: "org_acme",
 		password: "p",
-		database: "default",
+		database: "org_acme",
 	}
 
-	it.effect("fails as a config error pointing at Tinybird and issues no request", () =>
+	it.effect("appends the rows to the table of the client's database over one POST", () =>
 		Effect.gen(function* () {
-			let fetched = 0
-			const requestFetch: typeof fetch = async () => {
-				fetched++
+			const sent: Array<{ url: URL; body: string }> = []
+			const requestFetch: typeof fetch = async (input, init) => {
+				sent.push({
+					url: new URL(input instanceof Request ? input.url : input),
+					body: await new Response(init?.body).text(),
+				})
 				return new Response("", { status: 200 })
 			}
+			yield* makeClickHouseTestClient(chConfig, requestFetch).insert("alert_checks", [
+				{ OrgId: "acme", RuleId: "r1" },
+				{ OrgId: "acme", RuleId: "r2" },
+			])
+			assert.strictEqual(sent.length, 1)
+			assert.strictEqual(sent[0]?.url.searchParams.get("database"), "org_acme")
+			assert.strictEqual(
+				sent[0]?.body,
+				'INSERT INTO `alert_checks` FORMAT JSONEachRow\n{"OrgId":"acme","RuleId":"r1"}\n{"OrgId":"acme","RuleId":"r2"}',
+			)
+		}),
+	)
+
+	it.effect("surfaces a server refusal as a driver error", () =>
+		Effect.gen(function* () {
+			const requestFetch: typeof fetch = async () =>
+				new Response("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)", {
+					status: 403,
+					headers: { "x-clickhouse-exception-code": "497" },
+				})
 			const error = yield* Effect.flip(
-				makeClickHouseTestClient(chConfig, requestFetch).insert("traces", [
-					{ OrgId: "org_test", trace_id: "a" },
-				]),
+				makeClickHouseTestClient(chConfig, requestFetch).insert("alert_checks", [{ OrgId: "acme" }]),
 			)
 			assert.instanceOf(error, WarehouseDriverError)
-			assert.strictEqual(error.reason, "config")
-			assert.match(error.message, /read-only|Tinybird/)
-			assert.strictEqual(fetched, 0)
+			assert.strictEqual(error.reason, "server")
 		}),
 	)
 })
@@ -1966,3 +1982,63 @@ const makeTinybirdTestClient = (
 /** The Effect HttpClient hands fetch a `Uint8Array` body; decode it for assertions. */
 const requestBodyText = (body: RequestInit["body"]): string =>
 	body instanceof Uint8Array ? new TextDecoder().decode(body) : typeof body === "string" ? body : ""
+
+describe("WarehouseQueryService ingest route on a self-hosted deployment", () => {
+	const SELFHOST = { MAPLE_SELFHOST_CLICKHOUSE_URL: "http://clickhouse:8123" }
+	const ownDatabase = Layer.succeed(OrgClickHouseSettingsService, {
+		resolveRuntimeConfig: () =>
+			Effect.succeedSome({
+				backend: "clickhouse" as const,
+				url: "http://clickhouse:8123",
+				user: "org_test",
+				password: "org-password",
+				database: "org_test",
+			}),
+		invalidateRuntimeConfig: () => Effect.succeed(false),
+	} as OrgClickHouseSettingsServiceApi)
+
+	const layerFor = (extra: Record<string, string>) => {
+		const testDb = createTestDb(trackedDbs)
+		const envLive = Env.layer.pipe(Layer.provide(makeConfig(extra)))
+		return warehouseServiceLayer.pipe(
+			Layer.provide(FetchHttpClient.layer),
+			Layer.provide(
+				Layer.mergeAll(envLive, ownDatabase, tokenLayers(envLive, testDb.layer, testEdgeCache(testDb))),
+			),
+		)
+	}
+
+	const ingestOnce = () => {
+		const seen: Array<{ kind: string; database?: string; user?: string }> = []
+		setClientFactory((config) =>
+			Effect.sync(() => {
+				seen.push(
+					config.kind === "clickhouse"
+						? { kind: config.kind, database: config.database, user: config.username }
+						: { kind: config.kind },
+				)
+				return { sql: () => Effect.succeed({ data: [] }), insert: () => Effect.void }
+			}),
+		)
+		return Effect.gen(function* () {
+			yield* WarehouseQueryService.use((service) =>
+				service.ingest(makeTenant(), "alert_checks", [{ OrgId: "org_test", RuleId: "r1" }]),
+			)
+			return seen
+		})
+	}
+
+	it.effect("writes the org's alert checks to the org's own ClickHouse database", () =>
+		Effect.gen(function* () {
+			const seen = yield* ingestOnce()
+			assert.deepStrictEqual(seen, [{ kind: "clickhouse", database: "org_test", user: "org_test" }])
+		}).pipe(Effect.provide(layerFor(SELFHOST))),
+	)
+
+	it.effect("keeps ingest on the managed pipeline where no self-hosted ClickHouse is configured", () =>
+		Effect.gen(function* () {
+			const seen = yield* ingestOnce()
+			assert.deepStrictEqual(seen, [{ kind: "tinybird" }])
+		}).pipe(Effect.provide(layerFor({}))),
+	)
+})
