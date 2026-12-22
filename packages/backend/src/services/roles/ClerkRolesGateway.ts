@@ -2,11 +2,15 @@ import * as Clerk from "@distilled.cloud/clerk"
 import { type ClerkApiServices, type ClerkRequestError, clerkModeApi } from "@maple/auth"
 import { type OrgId, RolesUnavailableError, UserId } from "@maple/domain/http"
 import * as Policy from "@maple/domain/policy"
+import { DirectoryMembers, DirectoryUsers } from "@maple/db/tables"
+import * as PG from "@maple-dev/effect-orm/postgres"
 import { Array as Arr, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Database } from "@maple/backend/platform/DatabaseLive"
 import { Env } from "@maple/backend/platform/Env"
 
 // Every Clerk call the roles endpoints make: the definitions in the organization's public metadata,
-// and the memberships that hold them. Self-hosted mode has no Clerk, so every call fails.
+// and the memberships that hold them. Self-hosted mode has no Clerk, so every call fails, except
+// listing memberships, which reads the self-hosted directory.
 
 /** One membership of the organization, as the roles endpoints read it. */
 export interface RoleMembership {
@@ -78,6 +82,8 @@ const toRoleMembership = (member: Clerk.OrganizationMembership): Option.Option<R
 const make = Effect.gen(function* () {
 	const env = yield* Env
 	const clerk = clerkModeApi(env)
+	// Absent in processes that never read members (maple-ai, tests): listing then fails like the rest.
+	const database = yield* Effect.serviceOption(Database)
 
 	const withClerk = <A, E>(
 		operation: Effect.Effect<A, E, ClerkApiServices>,
@@ -111,7 +117,60 @@ const make = Effect.gen(function* () {
 			}),
 		).pipe(Effect.asVoid)
 
+	// Self-hosted: the org's members from the directory (`directory_members` joined to the users the
+	// IdP signed in). Its roles are the same Clerk keys, and it holds no custom roles or avatars.
+	const directoryMemberships = (
+		db: Context.Service.Shape<typeof Database>,
+		orgId: OrgId,
+	): Effect.Effect<ReadonlyArray<RoleMembership>, RolesUnavailableError> =>
+		db
+			.execute((handle) =>
+				Effect.gen(function* () {
+					const members = yield* handle.run(
+						PG.from(DirectoryMembers)
+							.select()
+							.where(($) => [$.orgId.eq(orgId)])
+							.orderBy(["createdAt", "asc"]),
+					)
+					const [first, ...rest] = Arr.map(members, (member) => member.userId)
+					const users =
+						first === undefined
+							? []
+							: yield* handle.run(
+									PG.from(DirectoryUsers)
+										.select()
+										.where(($) => [$.id.in_(first, ...rest)]),
+								)
+					return Arr.map(members, (member): RoleMembership => {
+						const user = Arr.findFirst(users, (candidate) => candidate.id === member.userId)
+						return {
+							userId: member.userId,
+							role: member.role,
+							metadata: null,
+							name: Option.getOrNull(Option.flatMap(user, (row) => Option.fromNullishOr(row.name))),
+							identifier: Option.match(user, { onNone: () => "", onSome: (row) => row.email }),
+							imageUrl: null,
+							hasImage: false,
+						}
+					})
+				}),
+			)
+			.pipe(
+				Effect.mapError(
+					(error) =>
+						new RolesUnavailableError({
+							message: "Could not read the organization's members",
+							cause: error,
+						}),
+				),
+			)
+
 	const memberships: ClerkRolesGatewayApi["memberships"] = (orgId) =>
+		clerk === undefined && Option.isSome(database)
+			? directoryMemberships(database.value, orgId)
+			: clerkMemberships(orgId)
+
+	const clerkMemberships = (orgId: OrgId) =>
 		Stream.paginate(0, (offset: number) =>
 			withClerk(
 				Clerk.listOrganizationMemberships({
