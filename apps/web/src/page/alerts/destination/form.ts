@@ -13,6 +13,7 @@ export const DestinationForm = Schema.Struct({
 	signingSecret: Schema.String,
 	telegramBotToken: Schema.String,
 	telegramChatId: Schema.String,
+	telegramThreadId: Schema.String,
 	incidentIoAlertSourceId: Schema.String,
 	incidentIoToken: Schema.String,
 	incidentIoStoredAlertSourceId: Schema.String,
@@ -41,6 +42,7 @@ export const TextField = Schema.Literals([
 	"signingSecret",
 	"telegramBotToken",
 	"telegramChatId",
+	"telegramThreadId",
 	"incidentIoAlertSourceId",
 	"incidentIoToken",
 ])

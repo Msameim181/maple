@@ -89,6 +89,7 @@ const inputFor = (overrides: Partial<RenderInput<typeof config>> = {}): RenderIn
  */
 const SendMessageBody = Schema.Struct({
 	chat_id: Schema.String,
+	message_thread_id: Schema.optionalKey(Schema.Number),
 	text: Schema.String,
 	parse_mode: Schema.String,
 	link_preview_options: Schema.Record(Schema.String, Schema.Unknown),
@@ -106,6 +107,18 @@ const render = (input: RenderInput<typeof config> = inputFor()) => {
 }
 
 describe("telegramTransport.render", () => {
+	it("posts into the configured topic of a group", () => {
+		const topicConfig = { ...config, messageThreadId: 42 }
+		const { body } = render(inputFor({ config: topicConfig }))
+		assert.strictEqual(body.chat_id, CHAT_ID)
+		assert.strictEqual(body.message_thread_id, 42)
+	})
+
+	it("sends no message_thread_id when no topic is set", () => {
+		const { body } = render()
+		assert.strictEqual(body.message_thread_id, undefined)
+	})
+
 	it("posts to sendMessage with the token in the path and the chat in the body", () => {
 		const { spec, body } = render()
 		assert.strictEqual(spec.url, `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`)

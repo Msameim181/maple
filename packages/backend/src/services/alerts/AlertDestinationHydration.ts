@@ -19,6 +19,8 @@ export const DestinationPublicConfigSchema = Schema.Struct({
 	chatWorkspaceId: Schema.optionalKey(ChatWorkspaceId),
 	/** `linear` only: the team, so an edit can preselect it. */
 	linearTeamId: Schema.optionalKey(Schema.String),
+	/** `telegram` only: the topic, so an edit can prefill it. */
+	telegramThreadId: Schema.optionalKey(Schema.Number),
 })
 
 const DestinationSecretConfigSchema = Schema.Union([
@@ -39,6 +41,7 @@ const DestinationSecretConfigSchema = Schema.Union([
 		type: Schema.Literal("telegram"),
 		botToken: Schema.String,
 		chatId: Schema.String,
+		messageThreadId: Schema.optionalKey(Schema.Number),
 	}),
 	Schema.Struct({
 		type: Schema.Literal("google-chat"),

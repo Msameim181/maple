@@ -31,7 +31,7 @@ type DestinationVariant =
 	| (DestinationBaseProps & { type: "pagerduty"; integration_key: SecretInput })
 	| (DestinationBaseProps & { type: "webhook"; url: string; signing_secret?: SecretInput })
 	| (DestinationBaseProps & { type: "discord"; webhook_url: SecretInput })
-	| (DestinationBaseProps & { type: "telegram"; bot_token: SecretInput; chat_id: string })
+	| (DestinationBaseProps & { type: "telegram"; bot_token: SecretInput; chat_id: string; message_thread_id?: number })
 	/** A Google Chat space's incoming webhook URL. */
 	| (DestinationBaseProps & { type: "google-chat"; webhook_url: SecretInput })
 	/** A Teams channel's Workflows webhook URL (`*.environment.api.powerplatform.com`). */
@@ -119,6 +119,7 @@ const desiredBody = (props: AlertDestinationProps): Record<string, unknown> => {
 		case "telegram":
 			body.bot_token = unwrap(props.bot_token)
 			body.chat_id = props.chat_id
+			if (props.message_thread_id !== undefined) body.message_thread_id = props.message_thread_id
 			break
 		case "email":
 			body.member_user_ids = props.member_user_ids

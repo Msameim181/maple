@@ -64,6 +64,11 @@ const failureForTelegramError = (errorCode: number | undefined, message: string)
 	return new AlertDeliveryError(fields)
 }
 
+const deliveredTo = (config: Config) =>
+	`Delivered to Telegram chat ${config.chatId}${
+		config.messageThreadId === undefined ? "" : ` (topic ${config.messageThreadId})`
+	}`
+
 export const telegramTransport: HttpTransport<Config> = {
 	kind: "http",
 	type: "telegram",
@@ -85,6 +90,10 @@ export const telegramTransport: HttpTransport<Config> = {
 			sensitivePath: true,
 			body: encodeJson({
 				chat_id: input.config.chatId,
+				// A topic of a forum group; without it the message lands in General.
+				...(input.config.messageThreadId === undefined
+					? undefined
+					: { message_thread_id: input.config.messageThreadId }),
 				text,
 				parse_mode: "HTML",
 				// The chart as the message's link preview: Telegram renders it inline
@@ -123,14 +132,14 @@ export const telegramTransport: HttpTransport<Config> = {
 			)
 		}
 		return Result.succeed({
-			providerMessage: `Delivered to Telegram chat ${input.config.chatId}`,
+			providerMessage: deliveredTo(input.config),
 			providerReference: payload.result?.message_id != null ? String(payload.result.message_id) : null,
 		})
 	},
 	// Unreachable: `interpret` always claims the response. Present because the
 	// interface requires a success shape for the no-interpret path.
 	ack: (input) => ({
-		providerMessage: `Delivered to Telegram chat ${input.config.chatId}`,
+		providerMessage: deliveredTo(input.config),
 		providerReference: null,
 	}),
 }

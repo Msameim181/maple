@@ -125,6 +125,12 @@ export type RuleFormState = {
 }
 
 /** The critical tier of a two-tier rule. Range and equality comparators have one tier only. */
+/** A topic id from the form field: a positive whole number, or `null` for none/invalid. */
+export const parseThreadId = (raw: string): number | null => {
+	const trimmed = Str.trim(raw)
+	return /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : null
+}
+
 export interface EscalationTierForm {
 	threshold: string
 	recoveryValue: string
@@ -685,6 +691,8 @@ export type DestinationFormState = {
 	/** Telegram bot token from @BotFather, and the chat it posts to. */
 	telegramBotToken: string
 	telegramChatId: string
+	/** Optional topic (forum thread) id of a group with topics; empty posts to the chat itself. */
+	telegramThreadId: string
 	/** incident.io HTTP alert source: its config id (not secret) and its token (write-only). */
 	incidentIoAlertSourceId: string
 	incidentIoToken: string
@@ -720,6 +728,7 @@ export function defaultDestinationForm(type: AlertDestinationType = "discord"): 
 		signingSecret: "",
 		telegramBotToken: "",
 		telegramChatId: "",
+		telegramThreadId: "",
 		incidentIoAlertSourceId: "",
 		incidentIoToken: "",
 		incidentIoStoredAlertSourceId: "",
@@ -796,6 +805,7 @@ export function destinationToFormState(destination: AlertDestinationDocument): D
 		// comes back as `channelLabel` so an edit doesn't demand retyping it.
 		telegramBotToken: "",
 		telegramChatId: destination.type === "telegram" ? (destination.channelLabel ?? "") : "",
+		telegramThreadId: destination.telegramThreadId === undefined ? "" : String(destination.telegramThreadId),
 		// Likewise the alert source id comes back as `channelLabel`; the token never does.
 		incidentIoAlertSourceId: destination.type === "incident-io" ? (destination.channelLabel ?? "") : "",
 		incidentIoToken: "",
@@ -846,14 +856,17 @@ export function buildDestinationCreateParamsV2(form: DestinationFormState): V2Al
 				enabled: form.enabled,
 				webhook_url: Str.trim(form.webhookUrl),
 			}
-		case "telegram":
+		case "telegram": {
+			const threadId = parseThreadId(form.telegramThreadId)
 			return {
 				type: "telegram",
 				name: Str.trim(form.name),
 				enabled: form.enabled,
 				bot_token: Str.trim(form.telegramBotToken),
 				chat_id: Str.trim(form.telegramChatId),
+				...(threadId === null ? undefined : { message_thread_id: threadId }),
 			}
+		}
 		case "google-chat":
 			return {
 				type: "google-chat",
@@ -979,6 +992,8 @@ export function buildDestinationUpdateParamsV2(form: DestinationFormState): V2Al
 				...(name ? { name } : undefined),
 				...(botToken ? { bot_token: botToken } : undefined),
 				...(chatId ? { chat_id: chatId } : undefined),
+				// An emptied field clears the topic; omitting it would keep the old one.
+				message_thread_id: parseThreadId(form.telegramThreadId),
 			}
 		}
 		case "email":
