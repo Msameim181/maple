@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { afterEach } from "vitest"
 import { OrgId, UserId } from "@maple/domain/http"
 import * as Policy from "@maple/domain/policy"
-import { ConfigProvider, Effect, Layer, Schema } from "effect"
+import { Array as Arr, ConfigProvider, Effect, Layer, Schema } from "effect"
 import { Env } from "@maple/backend/platform/Env"
 import { MembershipRevocationService } from "@maple/backend/services/auth/MembershipRevocationService"
 import { cleanupTestDbs, createTestDb, executeSql } from "@maple/backend/testing/test-pglite"
@@ -63,15 +63,16 @@ describe("RolesService.directory without Clerk", () => {
 			)
 			const { members } = yield* (yield* RolesService).directory(tenant)
 			assert.deepStrictEqual(
-				members.map((member) => [member.userId, member.name, member.identifier]),
+				Arr.map(members, (member) => [member.userId, member.name, member.identifier]),
 				[
 					["alice-sub", "Alice Ng", "alice@acme.test"],
 					["bob-sub", null, "bob@acme.test"],
 				],
 			)
-			const [alice, bob] = members
-			assert.deepStrictEqual([...alice!.permissions], [...Policy.grantsOf(["org:admin"])])
-			assert.deepStrictEqual([...bob!.permissions], [...Policy.grantsOf(["org:member"])])
+			assert.deepStrictEqual(
+				Arr.map(members, (member) => [...member.permissions]),
+				[[...Policy.grantsOf(["org:admin"])], [...Policy.grantsOf(["org:member"])]],
+			)
 		}).pipe(Effect.provide(layer))
 	})
 })
