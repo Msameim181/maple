@@ -97,6 +97,9 @@ services:
       # The org databases live on the private compose network, over plain http.
       MAPLE_SELFHOST_CLICKHOUSE_URL: http://clickhouse:8123
       INGEST_CLICKHOUSE_ALLOW_PRIVATE_ENDPOINTS: "true"
+      # Past this a batch counts as failed; repeated failures open the breaker and shed batches. The 3s default
+      # drops traces whenever ClickHouse flushes an async insert slowly (wait_for_async_insert).
+      INGEST_CLICKHOUSE_EXPORT_TIMEOUT_MS: ${INGEST_CLICKHOUSE_EXPORT_TIMEOUT_MS:-15000}
       INGEST_OTLP_GRPC_PORT: "4317" # OTLP/gRPC next to OTLP/HTTP on 3474
     ports:
       # Plain OTLP for apps on this same machine, on loopback only (the standard OTel ports).
