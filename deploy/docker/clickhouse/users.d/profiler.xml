@@ -1,0 +1,12 @@
+<!--
+  Per-query profilers off. memory_profiler_step defaults to 4 MiB and wrote a trace_log row for every
+  step of a query's memory growth (see config.d/system-logs.xml). Zero disables it.
+-->
+<clickhouse>
+    <profiles>
+        <default>
+            <memory_profiler_step>0</memory_profiler_step>
+            <memory_profiler_sample_probability>0</memory_profiler_sample_probability>
+        </default>
+    </profiles>
+</clickhouse>

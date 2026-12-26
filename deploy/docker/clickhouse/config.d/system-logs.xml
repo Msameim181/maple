@@ -6,6 +6,14 @@
   `scripts/retention-emergency.sh truncate-system-logs`.
 -->
 <clickhouse>
+    <!--
+      The image's stock config samples a stack trace at every 4 MiB of server memory change, and the
+      users profile (users.d/profiler.xml) does the same per query. On a busy server that was 880M
+      trace_log rows (18 GiB compressed) in three days, and merging them used more memory than the
+      container had, so queries and writes failed with MEMORY_LIMIT_EXCEEDED.
+    -->
+    <total_memory_profiler_step>0</total_memory_profiler_step>
+    <total_memory_tracker_sample_probability>0</total_memory_tracker_sample_probability>
     <text_log>
         <level>warning</level>
         <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
@@ -15,7 +23,7 @@
     <query_metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></query_metric_log>
     <part_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></part_log>
     <processors_profile_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></processors_profile_log>
-    <trace_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></trace_log>
+    <trace_log><ttl>event_date + INTERVAL 1 DAY DELETE</ttl></trace_log>
     <metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></metric_log>
     <asynchronous_metric_log><ttl>event_date + INTERVAL 3 DAY DELETE</ttl></asynchronous_metric_log>
 </clickhouse>
